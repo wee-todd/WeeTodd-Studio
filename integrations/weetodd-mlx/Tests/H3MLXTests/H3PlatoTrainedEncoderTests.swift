@@ -36,21 +36,31 @@ final class H3PlatoTrainedEncoderTests: XCTestCase {
   }
 
   func testBothInstalledTrainedTextProjectionsAgainstReference() throws {
-    let (donor, assets) = try locations()
+    try compareTrained(releases: [(.textLoRA, "lora"), (.textVisionLoRA, "lora_vision")],
+      donorVariable: "WEETODD_H3_PLATO_DONOR", referenceVariable: "WEETODD_H3_PLATO_TRAINED_REFERENCES", depth: 31)
+  }
+
+  func testBothInstalled2BTrainedTextProjectionsAgainstReference() throws {
+    try compareTrained(releases: [(.textLoRA2B, "lora"), (.textVisionLoRA2B, "lora_vision")],
+      donorVariable: "WEETODD_H3_PLATO_2B_DONOR", referenceVariable: "WEETODD_H3_PLATO_2B_TRAINED_REFERENCES", depth: 23)
+  }
+
+  private func compareTrained(releases: [(H3PlatoKeySelection.Variant, String)],
+    donorVariable: String, referenceVariable: String, depth: Int) throws {
+    let (donor, assets) = try locations(donorVariable: donorVariable)
     let env = ProcessInfo.processInfo.environment
-    let releases: [(H3PlatoKeySelection.Variant, String)] = [(.textLoRA, "lora"), (.textVisionLoRA, "lora_vision")]
     var first: MLXArray?
     for (variant, tag) in releases {
-      let key = assets.appendingPathComponent("minimax_h3_32b_pk_\(tag)_qwen3.5_4b.safetensors")
+      let key = assets.appendingPathComponent(variant.filename)
       var depths: [Int] = []
       let result = try H3PlatoKeyEncoder.encode(prompt: prompt, donor: donor, key: key,
         tokenizer: donor.appendingPathComponent("tokenizer.json"),
         sink: assets.appendingPathComponent("h3_qwen32b_token0_sink.safetensors"),
         targetTokenizer: assets.appendingPathComponent("h3_qwen32b_tokenizer.json"), variant: variant) { done, total in
-          XCTAssertEqual(total, 31)
+          XCTAssertEqual(total, depth)
           depths.append(done)
         }
-      XCTAssertEqual(depths, Array(0...31))
+      XCTAssertEqual(depths, Array(0...depth))
       XCTAssertEqual(result.tokenIDs, targetIDs)
       XCTAssertEqual(result.tags, Array(repeating: 1, count: targetIDs.count))
       XCTAssertEqual(result.hidden.shape, [targetIDs.count, 5120])
@@ -59,7 +69,7 @@ final class H3PlatoTrainedEncoderTests: XCTestCase {
       XCTAssertTrue(isFinite(rows).all().item(Bool.self))
       if let first { XCTAssertEqual(max(abs(first - rows)).item(Float.self), 0) }
       else { first = rows }
-      if let reference = env["WEETODD_H3_PLATO_TRAINED_REFERENCES"] {
+      if let reference = env[referenceVariable] {
         let file = URL(fileURLWithPath: reference).appendingPathComponent("trained-\(tag)-mapped.f32")
         let data = try Data(contentsOf: file)
         XCTAssertEqual(data.count, rows.size * 4)
@@ -75,9 +85,9 @@ final class H3PlatoTrainedEncoderTests: XCTestCase {
     }
   }
 
-  private func locations() throws -> (URL, URL) {
+  private func locations(donorVariable: String = "WEETODD_H3_PLATO_DONOR") throws -> (URL, URL) {
     let env = ProcessInfo.processInfo.environment
-    guard let donor = env["WEETODD_H3_PLATO_DONOR"], let assets = env["WEETODD_H3_PLATO_TRAINED_ASSETS"] else {
+    guard let donor = env[donorVariable], let assets = env["WEETODD_H3_PLATO_TRAINED_ASSETS"] else {
       throw XCTSkip("Set the Qwen donor and trained H3 asset locations to check the published releases.")
     }
     return (URL(fileURLWithPath: donor), URL(fileURLWithPath: assets))

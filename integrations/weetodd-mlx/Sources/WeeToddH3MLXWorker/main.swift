@@ -683,12 +683,13 @@ import UniformTypeIdentifiers
       requested: requestedVideoPrecision, applied: nil)) { _, value in value }
     var textEncoder: [String: Any] = ["model": "Qwen3-VL-32B", "mode": "native"]
     if let selection = textRequest?.platoTextEncoder {
-      textEncoder = ["model": "Qwen3.5-4B", "mode": "projected", "target": "H3 Qwen3-VL-32B",
-        "donorPrecision": "MLX affine 4-bit", "format": H3PlatoKeySelection.format,
-        "donorWeightsSHA256": H3PlatoKeySelection.donorWeightsSHA256,
+      let donor = selection.variant.donor
+      textEncoder = ["model": donor.modelName, "mode": "projected", "target": "H3 Qwen3-VL-32B",
+        "donorPrecision": "MLX affine 4-bit", "format": donor.format,
+        "donorWeightsSHA256": donor.weightsSHA256,
         "variant": selection.variant.rawValue, "keySHA256": selection.variant.keySHA256,
         "sinkSHA256": H3PlatoKeySelection.sinkSHA256]
-      if selection.variant != .ridge {
+      if selection.variant.isTrained {
         textEncoder["alignment"] = "forced_qwen_seg"
         textEncoder["targetTokenizerSHA256"] = H3PlatoKeySelection.targetTokenizerSHA256
       }

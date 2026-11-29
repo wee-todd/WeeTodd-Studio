@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import MLX
 import XCTest
 @testable import H3MLX
@@ -32,6 +33,22 @@ final class H3PlatoKeyEncoderTests: XCTestCase {
     XCTAssertEqual(out[.ellipsis, 2].asArray(Float.self), [1, 3, 3.75, 0.875])
   }
 
+  func testEqualKeyAndValueHeadsUseIndependentRecurrentFeatures() {
+    // The 2B donor has one key head for each value head. The second head's
+    // query addresses an orthogonal coordinate and must not read the first.
+    var queries = [Float](repeating: 0, count: 256)
+    var keys = queries
+    queries[0] = 1
+    queries[128] = 1
+    keys[0] = 1
+    keys[129] = 1
+    let values = MLXArray([Float(3), 7], [1, 2, 1]) * MLXArray.ones([1, 2, 128])
+    let output = H3PlatoQwenDonor.recurrence(q: MLXArray(queries, [1, 2, 128]),
+      k: MLXArray(keys, [1, 2, 128]), v: values,
+      decay: MLXArray.ones([1, 2]), beta: MLXArray.ones([1, 2]))
+    XCTAssertEqual(output[.ellipsis, 2].asArray(Float.self), [3, 0])
+  }
+
   func testRejectsUnidentifiedTokenizer() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try Data("{}".utf8).write(to: url)
@@ -49,8 +66,19 @@ final class H3PlatoKeyEncoderTests: XCTestCase {
   }
 
   func testInstalledDonorTextWithSink() throws {
+    try compareRidge(variant: .ridge, donorVariable: "WEETODD_H3_PLATO_DONOR",
+      keyVariable: "WEETODD_H3_PLATO_KEY", referenceVariable: "WEETODD_H3_PLATO_REFERENCE", depth: 32)
+  }
+
+  func testInstalled2BDonorTextWithSink() throws {
+    try compareRidge(variant: .ridge2B, donorVariable: "WEETODD_H3_PLATO_2B_DONOR",
+      keyVariable: "WEETODD_H3_PLATO_2B_KEY", referenceVariable: "WEETODD_H3_PLATO_2B_REFERENCE", depth: 24)
+  }
+
+  private func compareRidge(variant: H3PlatoKeySelection.Variant, donorVariable: String,
+    keyVariable: String, referenceVariable: String, depth: Int) throws {
     let env = ProcessInfo.processInfo.environment
-    guard let donorPath = env["WEETODD_H3_PLATO_DONOR"], let keyPath = env["WEETODD_H3_PLATO_KEY"],
+    guard let donorPath = env[donorVariable], let keyPath = env[keyVariable],
       let sinkPath = env["WEETODD_H3_PLATO_SINK"] else {
       throw XCTSkip("Set the donor, key and sink paths for the weighted smoke test.")
     }
@@ -58,11 +86,11 @@ final class H3PlatoKeyEncoderTests: XCTestCase {
     var layers: [Int] = []
     let output = try H3PlatoKeyEncoder.encode(prompt: "A red fox jumps.", donor: donor,
       key: URL(fileURLWithPath: keyPath), tokenizer: donor.appendingPathComponent("tokenizer.json"),
-      sink: URL(fileURLWithPath: sinkPath)) { layer, total in
-        XCTAssertEqual(total, 32)
+      sink: URL(fileURLWithPath: sinkPath), variant: variant) { layer, total in
+        XCTAssertEqual(total, depth)
         layers.append(layer)
       }
-    XCTAssertEqual(layers, Array(0...32))
+    XCTAssertEqual(layers, Array(0...depth))
     XCTAssertEqual(output.tokenIDs, [32, 2438, 37550, 33075, 13])
     XCTAssertEqual(output.tags, [1, 1, 1, 1, 1])
     XCTAssertEqual(output.hidden.shape, [5, 5120])
@@ -72,7 +100,7 @@ final class H3PlatoKeyEncoderTests: XCTestCase {
     let rms = sqrt(mean(rows * rows, axis: -1)).asArray(Float.self)
     XCTAssertGreaterThan(rms[0], 50)
     XCTAssertTrue(rms.dropFirst().allSatisfy { $0 > 0 })
-    if let reference = env["WEETODD_H3_PLATO_REFERENCE"] {
+    if let reference = env[referenceVariable] {
       let referenceData = try Data(contentsOf: URL(fileURLWithPath: reference))
       XCTAssertEqual(referenceData.count, 5 * 5120 * 4)
       guard referenceData.count == 5 * 5120 * 4 else { return }

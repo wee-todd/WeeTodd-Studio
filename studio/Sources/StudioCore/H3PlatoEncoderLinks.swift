@@ -1,7 +1,25 @@
 import Foundation
 import InferenceContracts
 
-/// Per-clip links to the installed donor and the two released H3 projection assets.
+public extension H3PlatoKeySelection.Donor {
+  var modelSetupPresetID: String { self == .qwen2B ? "swift-h3-plato-2b-text" : "swift-h3-plato-text" }
+  var ridgeKey: H3PlatoKeySelection.Variant { self == .qwen2B ? .ridge2B : .ridge }
+  var trainedTextKey: H3PlatoKeySelection.Variant { self == .qwen2B ? .textLoRA2B : .textLoRA }
+  var librarySubpath: String {
+    switch self {
+    case .qwen2B: "WeeTodd/H3/TextEncoders/Qwen3.5-2B-MLX-4bit"
+    case .qwen4B: "WeeTodd/assistant-qualification/Qwen3.5-4B-MLX-4bit"
+    }
+  }
+}
+
+public extension ModelSetupPreset {
+  var h3PlatoDonor: H3PlatoKeySelection.Donor? {
+    H3PlatoKeySelection.Donor.allCases.first { $0.modelSetupPresetID == id }
+  }
+}
+
+/// Per-clip links to the installed donor, key and alignment inputs.
 public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   public var donorDirectory: String
   public var keyPath: String
@@ -29,9 +47,10 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   public static var targetTokenizerFilename: String { H3PlatoKeySelection.targetTokenizerFilename }
   public static func label(for variant: H3PlatoKeySelection.Variant?) -> String {
     switch variant {
-    case .ridge: "Ridge"
+    case .ridge, .ridge2B: "Ridge"
     case .textLoRA: "Trained text LoRA · recommended for dialogue"
-    case .textVisionLoRA: "Text + vision key · text only"
+    case .textLoRA2B: "Trained text LoRA"
+    case .textVisionLoRA, .textVisionLoRA2B: "Text + vision key · text only"
     case nil: "Unknown key"
     }
   }
@@ -41,9 +60,12 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
     let file = url.standardizedFileURL.resolvingSymlinksInPath()
     let inspected = try PlatoKeyInspection.inspect(file)
     guard let variant = H3PlatoKeySelection.Variant(keySHA256: inspected.sha256) else {
-      throw StudioError.invalid("This published key has not qualified for Qwen3.5-4B H3 text generation in Studio.")
+      throw StudioError.invalid("Choose a published Qwen3.5 H3 projection key supported by Studio.")
     }
-    let target = variant == .ridge ? nil : targetTokenizer ?? targetTokenizerPath
+    guard let donor = self.variant?.donor, donor == variant.donor else {
+      throw StudioError.invalid("This key requires the " + variant.donor.modelName + " donor. Select that text encoder first.")
+    }
+    let target = !variant.isTrained ? nil : targetTokenizer ?? targetTokenizerPath
       ?? url.deletingLastPathComponent().appendingPathComponent(Self.targetTokenizerFilename).path
     return Self(donorDirectory: donorDirectory, keyPath: file.path, sinkPath: sinkPath,
       keySHA256: variant.keySHA256, targetTokenizerPath: target)
@@ -60,10 +82,10 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
     guard let variant else {
       throw StudioError.invalid("Choose a verified H3 projection key supported by Studio.")
     }
-    guard (variant == .ridge) == (targetTokenizerPath == nil) else {
+    guard variant.isTrained == (targetTokenizerPath != nil) else {
       throw StudioError.invalid("Trained H3 keys require the original H3 tokenizer for text alignment. Ridge uses the donor tokenizer alone.")
     }
-    var paths = [("Qwen3.5-4B donor folder", donorDirectory), ("H3 projection key", keyPath), ("H3 first-token sink", sinkPath)]
+    var paths = [(variant.donor.modelName + " donor folder", donorDirectory), ("H3 projection key", keyPath), ("H3 first-token sink", sinkPath)]
     if let targetTokenizerPath { paths.append(("H3 target tokenizer", targetTokenizerPath)) }
     for (name, path) in paths {
       guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count <= 4096 else {
@@ -83,7 +105,7 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   }
 
   func recipe() throws -> [String: String] {
-    let fields = try resolved().recipe
+    let selection = try resolved()
     for path in sourcePaths {
       let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
       let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -92,7 +114,33 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
       }
     }
     if let targetTokenizerPath { try Self.verifyTargetTokenizer(URL(fileURLWithPath: targetTokenizerPath)) }
-    return fields
+    try Self.validateDonor(selection.donorDirectory, expected: selection.variant.donor)
+    return selection.recipe
+  }
+
+  /// Discovery reads only bounded config and weight metadata. Worker and frozen-job validation also check SHA-256.
+  static func installedDonor(in folder: URL) -> H3PlatoKeySelection.Donor? {
+    let config = folder.appendingPathComponent("config.json").resolvingSymlinksInPath()
+    let weights = folder.appendingPathComponent("model.safetensors").resolvingSymlinksInPath()
+    guard let size = try? config.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...2 * 1024 * 1024).contains(size),
+      let data = try? Data(contentsOf: config), let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+      json["model_type"] as? String == "qwen3_5", let text = json["text_config"] as? [String: Any],
+      let quant = json["quantization"] as? [String: Any], quant["bits"] as? Int == 4, quant["group_size"] as? Int == 64,
+      let bytes = try? weights.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      donorFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: folder.appendingPathComponent($0).path) }) else { return nil }
+    let donor: H3PlatoKeySelection.Donor
+    switch (text["hidden_size"] as? Int, text["num_hidden_layers"] as? Int) {
+    case (2048, 24): donor = .qwen2B
+    case (2560, 32): donor = .qwen4B
+    default: return nil
+    }
+    return UInt64(bytes) == donor.weightsBytes ? donor : nil
+  }
+
+  public static func validateDonor(_ folder: URL, expected: H3PlatoKeySelection.Donor) throws {
+    guard installedDonor(in: folder) == expected else {
+      throw StudioError.invalid("Choose the " + expected.modelName + " MLX 4-bit donor folder matching this H3 key.")
+    }
   }
 
   private static func verifyTargetTokenizer(_ url: URL) throws {
@@ -107,22 +155,22 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
     }
   }
 
-  /// Resolve initial links only after the user chooses the 4B encoder. File verification belongs off the UI thread.
-  public static func initialSelection(library: URL?, remembered: Self) -> Self {
-    guard let library else { return remembered }
+  /// Resolve initial links only after the user chooses a projected encoder. File verification belongs off the UI thread.
+  public static func initialSelection(library: URL?, remembered: Self, donor: H3PlatoKeySelection.Donor = .qwen4B) -> Self {
+    var result = remembered.variant?.donor == donor ? remembered : Self(keySHA256: donor.ridgeKey.keySHA256)
+    guard let library else { return result }
     let keys = library.appendingPathComponent("WeeTodd/PlatoKeys/H3")
-    var result = remembered
-    let donor = library.appendingPathComponent("WeeTodd/assistant-qualification/Qwen3.5-4B-MLX-4bit")
+    let folder = library.appendingPathComponent(donor.librarySubpath)
     let sink = keys.appendingPathComponent(sinkFilename)
     let fm = FileManager.default
-    if result.donorDirectory.isEmpty, fm.isReadableFile(atPath: donor.path) { result.donorDirectory = donor.path }
+    if result.donorDirectory.isEmpty, installedDonor(in: folder) == donor { result.donorDirectory = folder.path }
     if result.sinkPath.isEmpty, fm.isReadableFile(atPath: sink.path) { result.sinkPath = sink.path }
-    guard remembered.keyPath.isEmpty else { return result }
-    for variant in [H3PlatoKeySelection.Variant.textLoRA, .ridge] {
+    guard result.keyPath.isEmpty else { return result }
+    for variant in [donor.trainedTextKey, donor.ridgeKey] {
       let file = keys.appendingPathComponent(variant.filename).resolvingSymlinksInPath()
       guard (try? GenerationLibraryFileIdentity.verifyRelease(file, bytes: Int64(variant.fileBytes), sha256: variant.keySHA256)) != nil else { continue }
       var target: URL?
-      if variant == .textLoRA {
+      if variant.isTrained {
         let support = library.appendingPathComponent("WeeTodd/H3/Support")
         target = [keys.appendingPathComponent(targetTokenizerFilename),
           support.appendingPathComponent("h3-swift-fl2va-support/tokenizer/tokenizer.json"),
@@ -142,7 +190,7 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
       !project.shouldSaveContinuityContext(for: clip), clip.extensionDirection.isEmpty, clip.audioDriverSelection == nil, clip.musicSource == nil,
       clip.generationSelection?.h3Joint == nil, clip.generationSelection?.h3MotionFidelity == nil,
       clip.generationSelection?.h3Reference == nil else {
-      throw StudioError.invalid("The projected Qwen3.5-4B encoder requires independent text-to-video with generated audio. Choose the full encoder for references, controls, continuity or refinement.")
+      throw StudioError.invalid("The projected Qwen3.5 encoder requires independent text-to-video with generated audio. Choose the full encoder for references, controls, continuity or refinement.")
     }
   }
 

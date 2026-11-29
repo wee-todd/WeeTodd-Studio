@@ -141,15 +141,17 @@ public struct NativeHeadlessJob: Codable {
       if recipe.engine == "h3" {
         if let links = try H3PlatoEncoderLinks.fromRecipe(raw["plato_text_encoder"]) {
           guard H3PlatoEncoderLinks.supports(raw) else { throw StudioError.invalid("A frozen projected H3 recipe requires ordinary text-only generation.") }
-          _ = try links.resolved()
+          let selection = try links.resolved()
+          try H3PlatoEncoderLinks.validateDonor(selection.donorDirectory, expected: selection.variant.donor)
           try h3Input(links.keyPath, links.keySHA256)
           if let target = links.targetTokenizerPath {
             try h3Input(target, H3PlatoKeySelection.targetTokenizerSHA256)
           }
           try h3Input(links.sinkPath, H3PlatoKeySelection.sinkSHA256)
-          for name in H3PlatoEncoderLinks.donorFiles {
-            try h3Input(URL(fileURLWithPath: links.donorDirectory).appendingPathComponent(name).path,
-              name == "model.safetensors" ? H3PlatoKeySelection.donorWeightsSHA256 : nil)
+          let donor = selection.variant.donor
+          for (name, digest) in [("config.json", donor.configSHA256), ("model.safetensors", donor.weightsSHA256),
+            ("tokenizer.json", H3PlatoKeySelection.donorTokenizerSHA256)] {
+            try h3Input(selection.donorDirectory.appendingPathComponent(name).path, digest)
           }
         }
         let conditioning=raw["conditioning"] as? [String:Any]

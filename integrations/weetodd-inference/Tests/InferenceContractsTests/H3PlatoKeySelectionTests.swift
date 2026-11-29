@@ -10,14 +10,17 @@ final class H3PlatoKeySelectionTests: XCTestCase {
     let tokenizer = URL(fileURLWithPath: "/models/target.json")
     for variant in H3PlatoKeySelection.Variant.allCases {
       let value = H3PlatoKeySelection(donorDirectory: donor, keyURL: key, sinkURL: sink,
-        variant: variant, targetTokenizerURL: variant == .ridge ? nil : tokenizer)
+        variant: variant, targetTokenizerURL: variant.isTrained ? tokenizer : nil)
       XCTAssertEqual(try H3PlatoKeySelection(recipe: value.recipe), value)
       XCTAssertEqual(value.recipe["key_sha256"], variant.keySHA256)
       var invalid = value.recipe
-      invalid["target_tokenizer_path"] = variant == .ridge ? tokenizer.path : nil
+      invalid["target_tokenizer_path"] = variant.isTrained ? nil : tokenizer.path
       XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
       invalid = value.recipe
       invalid["target_tokenizer_path"] = "../target.json"
+      XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
+      invalid = value.recipe
+      invalid["format"] = variant.donor == .qwen2B ? H3PlatoKeySelection.Donor.qwen4B.format : H3PlatoKeySelection.Donor.qwen2B.format
       XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
       invalid = value.recipe
       invalid["key_sha256"] = String(repeating: "0", count: 64)

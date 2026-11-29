@@ -4,11 +4,8 @@ import InferenceContracts
 import MLX
 import TensorIO
 
-/// Text-only conditioning for the Qwen3.5-4B → H3 ridge and trained text projections.
+/// Text-only conditioning for the pinned Qwen3.5 → H3 ridge and trained projections.
 public enum H3PlatoKeyEncoder {
-  private static let configDigest = "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa"
-  private static let tokenizerDigest = "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
-
   // Retain one validated descriptor per pinned asset and the most recent token plan. Each lookup
   // compares inode, size, mtime and ctime through TensorIO before reusing a verification.
   private final class AdmissionCache: @unchecked Sendable {
@@ -34,17 +31,18 @@ public enum H3PlatoKeyEncoder {
   /// Validates the exact converted weights, fitted key, text tokenizer and geometry before MLX allocation.
   public static func validate(donor: URL, key: URL, tokenizer: URL, sink: URL? = nil,
     targetTokenizer: URL? = nil, variant: H3PlatoKeySelection.Variant = .ridge) throws {
-    _ = try checkedData(tokenizer, bytes: 19_989_343, digest: tokenizerDigest)
-    if variant != .ridge { _ = try checkedTarget(targetTokenizer) }
+    _ = try checkedData(tokenizer, bytes: 19_989_343, digest: H3PlatoKeySelection.donorTokenizerSHA256)
+    if variant.isTrained { _ = try checkedTarget(targetTokenizer) }
     _ = try inputs(donor: donor, key: key, sink: sink, variant: variant)
   }
 
   private static func inputs(donor: URL, key: URL, sink: URL?, variant: H3PlatoKeySelection.Variant) throws -> Inputs {
-    _ = try checkedData(donor.appendingPathComponent("config.json"), bytes: 3366, digest: configDigest)
+    _ = try checkedData(donor.appendingPathComponent("config.json"), bytes: variant.donor.configBytes,
+      digest: variant.donor.configSHA256)
     let map = try checkedFile(key, bytes: UInt64(variant.fileBytes), digest: variant.keySHA256)
     let sinkFile = try sink.map { try checkedFile($0, bytes: 20_648, digest: H3PlatoKeySelection.sinkSHA256) }
     let weights = try checkedFile(donor.appendingPathComponent("model.safetensors"),
-      bytes: 3_034_300_695, digest: H3PlatoKeySelection.donorWeightsSHA256)
+      bytes: variant.donor.weightsBytes, digest: variant.donor.weightsSHA256)
     return Inputs(model: weights, key: map, sink: sinkFile)
   }
 
@@ -88,8 +86,8 @@ public enum H3PlatoKeyEncoder {
 
   static func tokenPlan(prompt: String, tokenizer: URL, targetTokenizer: URL?,
     variant: H3PlatoKeySelection.Variant) throws -> TokenPlan {
-    let data = try checkedData(tokenizer, bytes: 19_989_343, digest: tokenizerDigest)
-    let target = variant == .ridge ? nil : try checkedTarget(targetTokenizer)
+    let data = try checkedData(tokenizer, bytes: 19_989_343, digest: H3PlatoKeySelection.donorTokenizerSHA256)
+    let target = variant.isTrained ? try checkedTarget(targetTokenizer) : nil
     cache.lock.lock()
     defer { cache.lock.unlock() }
     if prompt == cache.prompt, let tokens = cache.tokens, (tokens.lastDonorRows == nil) == (target == nil) {
@@ -165,8 +163,8 @@ public enum H3PlatoKeyEncoder {
       Memory.clearCache()
       Memory.cacheLimit = originalLimit
     }
-    let adapter = variant == .ridge ? nil : try H3PlatoTextAdapter(file: source.key)
-    let states = try H3PlatoQwenDonor(file: source.model, adapter: adapter)
+    let adapter = variant.isTrained ? try H3PlatoTextAdapter(file: source.key, donor: variant.donor) : nil
+    let states = try H3PlatoQwenDonor(geometry: .init(variant.donor), file: source.model, adapter: adapter)
       .encode(tokens.donorIDs, selectedRows: tokens.lastDonorRows, progress: progress)
     try Task.checkCancellation()
     let mapped = try project(states, matrix: tensor(source.key, "R"),

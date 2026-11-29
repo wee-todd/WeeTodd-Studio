@@ -358,8 +358,20 @@ public enum NativeH3Preparation {
     return try urls.compactMap { url in
       try Task.checkCancellation()
       guard let recipe = try? profile(url.path), supported(recipe) else { return nil }
-      return ["id": try canonical(url.path),
-        "name": recipe["plato_text_encoder"] != nil ? "MiniMax H3 · Text to video · Projected Qwen3.5-4B" : recipe["fasth3_omni"] != nil ? "MiniMax H3 · FastH3 Omni · 8 evaluations · Experimental Swift" : recipe["fasth3"] != nil ? "MiniMax H3 · FastH3 \((recipe["fasth3"] as? [String:Any])?["variant"] as? String ?? "") · Swift" : recipe["vdn"] != nil ? "MiniMax H3 · VDN \(((recipe["config"] as? [String:Any])?["steps"] as? Int ?? 9)-1)-step · Swift" : url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " "),
+      let name: String
+      if let donor = try H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"])?.variant?.donor {
+        name = "MiniMax H3 · Text to video · Projected " + donor.modelName
+      } else if recipe["fasth3_omni"] != nil {
+        name = "MiniMax H3 · FastH3 Omni · 8 evaluations · Experimental Swift"
+      } else if let fast = recipe["fasth3"] as? [String: Any] {
+        name = "MiniMax H3 · FastH3 \(fast["variant"] as? String ?? "") · Swift"
+      } else if recipe["vdn"] != nil {
+        let steps = (recipe["config"] as? [String: Any])?["steps"] as? Int ?? 9
+        name = "MiniMax H3 · VDN \(steps - 1)-step · Swift"
+      } else {
+        name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
+      }
+      return ["id": try canonical(url.path), "name": name,
         "engine": "h3", "task": (recipe["components"] as? [String: Any])?["fun_controlnet"] != nil ? "control"
           : (recipe["components"] as? [String: Any])?["task"] as? String == "ref2va"
           ? "ref2va" : (recipe["components"] as? [String: Any])?["task"] as? String == "fl2va"
@@ -447,7 +459,7 @@ public enum NativeH3Preparation {
     if selection?.h3PlatoEncoder != nil || recipe["plato_text_encoder"] != nil {
       try H3PlatoEncoderLinks.validateTask(clip: clip, in: project)
       guard motion == nil, H3PlatoEncoderLinks.supports(recipe) else {
-        throw unsupported("the projected Qwen3.5-4B encoder requires ordinary text-only H3 without FastH3, VDN or saved context")
+        throw unsupported("the projected Qwen3.5 encoder requires ordinary text-only H3 without FastH3, VDN or saved context")
       }
     }
     var policyRecipe = recipe

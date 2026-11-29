@@ -69,8 +69,8 @@ Draw Things groups retain metadata snapshots, and structured H3 prompts receive 
 visual description. Draw Things can supply its saved prefix, with editable local overrides.
 See [LoRAs and groups](studio/README.md#loras-and-groups) for persistence and application behavior.
 
-Native H3 text-to-video clips can use a local Qwen3.5-4B donor with a published H3 projection key.
-The clip inspector lets you choose the key for 4B or use the standard Qwen3-VL-32B encoder.
+Native H3 text-to-video clips can use local Qwen3.5-2B or Qwen3.5-4B donors with their published H3 projection keys.
+Choose the donor and projection in the clip inspector, or use the standard Qwen3-VL-32B encoder.
 [Studio setup and supported tasks](studio/README.md#models-loras-and-generation-presets)
 
 For supported H3 Ref2VA and FL2VA image/keyframe jobs, **Advanced attention → Sol** offers an explicit experimental

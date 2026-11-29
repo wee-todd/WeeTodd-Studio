@@ -138,7 +138,7 @@ public enum NativeModelSetup {
       if kind == "directory" || ["safetensors","json"].contains(url.pathExtension) {
         for component in preset.components where (component.accepts ?? [component.kind]).contains(kind) {
           if (try? NativeModelInspector.matches(url, key: component.key,
-            engine: preset.engine, task: preset.task)) == true {
+            engine: preset.engine, task: preset.task, platoDonor: preset.h3PlatoDonor)) == true {
             candidates[component.key, default: []].append(url.path)
           }
         }
@@ -273,13 +273,15 @@ public enum NativeModelSetup {
         component("omni_transformer","Pinned FastH3 Omni affine Q8 transformer",["file"]),
         component("omni_contract","Pinned official fastvideo_inference.json contract",["file"]),
         component("vision_encoder","Compatible Qwen3-VL vision source",["file","directory"])])
-    let projected = ModelSetupPreset(id: "swift-h3-plato-text", name: "MiniMax H3 · Projected Qwen3.5-4B · Text to video",
-      engine: "h3", task: "t2v", description: "Link the installed 4-bit donor, qualified H3 projection key and first-token sink for experimental text-only generation.",
-      components: h3.filter { !["text_encoder", "tokenizer", "processor"].contains($0.key) } + [
-        component("plato_donor", "Qwen3.5-4B MLX 4-bit donor folder", ["directory"], importOnly: true),
-        component("plato_key", "H3 Qwen3.5-4B projection key", ["file"], importOnly: true),
-        component("plato_sink", "H3 first-token sink", ["file"], importOnly: true)])
-    return ordinary + [projected,h3Fun,vdn,vdn50,omni] + fast + dfr + references + [union] + controls + [crossviewIngredients] + guided + automaticDuration
+    let projected = H3PlatoKeySelection.Donor.allCases.map { donor in
+      ModelSetupPreset(id: donor.modelSetupPresetID, name: "MiniMax H3 · Projected " + donor.modelName + " · Text to video",
+        engine: "h3", task: "t2v", description: "Link the installed 4-bit donor, H3 projection key and first-token sink for experimental text-only generation.",
+        components: h3.filter { !["text_encoder", "tokenizer", "processor"].contains($0.key) } + [
+          component("plato_donor", donor.modelName + " MLX 4-bit donor folder", ["directory"], importOnly: true),
+          component("plato_key", "H3 " + donor.modelName + " projection key", ["file"], importOnly: true),
+          component("plato_sink", "H3 first-token sink", ["file"], importOnly: true)])
+    }
+    return ordinary + projected + [h3Fun,vdn,vdn50,omni] + fast + dfr + references + [union] + controls + [crossviewIngredients] + guided + automaticDuration
   }
 
   public static func recipe(preset: ModelSetupPreset, selected: [String: String],
@@ -446,13 +448,13 @@ public enum NativeModelSetup {
         "prompt":"A continuous scene with synchronized sound.","conditioning":conditioning]
     }
     var projected: [String: String]?
-    if preset.id == "swift-h3-plato-text" {
+    if let family = preset.h3PlatoDonor {
       guard let donor = components.removeValue(forKey: "plato_donor") as? String,
         let key = components.removeValue(forKey: "plato_key") as? String,
         let sink = components.removeValue(forKey: "plato_sink") as? String else {
-        throw StudioError.invalid("Link the Qwen3.5-4B donor, H3 projection key and first-token sink.")
+        throw StudioError.invalid("Link the matching Qwen3.5 donor, H3 projection key and first-token sink.")
       }
-      let links = try H3PlatoEncoderLinks(donorDirectory: donor, sinkPath: sink)
+      let links = try H3PlatoEncoderLinks(donorDirectory: donor, sinkPath: sink, keySHA256: family.ridgeKey.keySHA256)
         .selectingKey(URL(fileURLWithPath: selected["plato_key"] ?? key), targetTokenizer: platoTargetTokenizer)
       projected = try links.recipe()
       components["tokenizer"] = URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
@@ -559,23 +561,21 @@ private enum NativeModelInspector {
   }
 
   static func matches(_ url: URL, key: String, engine: String, task: String,
-    inspectedHeader: [String: Any]? = nil) throws -> Bool {
+    inspectedHeader: [String: Any]? = nil, platoDonor: H3PlatoKeySelection.Donor? = nil) throws -> Bool {
     let directory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
     if engine == "h3" {
       if key == "plato_key" {
         guard !directory, url.pathExtension == "safetensors" else { return false }
-        return (try? PlatoKeyInspection.inspect(url).supportsH3TextGeneration) == true
+        guard let platoDonor, let hash = try? PlatoKeyInspection.inspect(url).sha256 else { return false }
+        return H3PlatoKeySelection.Variant(keySHA256: hash)?.donor == platoDonor
       }
       if key == "plato_sink" {
         guard !directory, (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 20_648 else { return false }
         return try NativeHeadlessJob.fileHash(url) == H3PlatoKeySelection.sinkSHA256
       }
       if key == "plato_donor" {
-        guard directory, let config = try? document(url.appendingPathComponent("config.json")),
-          let text = config["text_config"] as? [String: Any], let quant = config["quantization"] as? [String: Any] else { return false }
-        return config["model_type"] as? String == "qwen3_5" && text["hidden_size"] as? Int == 2560
-          && text["num_hidden_layers"] as? Int == 32 && quant["bits"] as? Int == 4 && quant["group_size"] as? Int == 64
-          && H3PlatoEncoderLinks.donorFiles.allSatisfy { FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path) }
+        guard let platoDonor, directory else { return false }
+        return H3PlatoEncoderLinks.installedDonor(in: url) == platoDonor
       }
       if key=="omni_contract" {
         guard !directory,let size=(try? FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.int64Value,size==776 else {return false}

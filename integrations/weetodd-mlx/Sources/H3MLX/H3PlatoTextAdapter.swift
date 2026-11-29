@@ -1,24 +1,33 @@
+import Foundation
+import InferenceContracts
 import MLX
 import TensorIO
 
-/// The two pinned trained releases have the same 128 text LoRA pairs and six text taps.
+/// Each trained text key and its vision counterpart use six donor taps and the same text factors.
 /// A vision release's additional tensors are outside this text-only operation.
 struct H3PlatoTextAdapter {
   let file: SafeTensorFile
   let scale: Float
 
-  // HF hidden_states is a 33-element sequence: embedding, 31 residuals, normalized output.
-  // Published order [0,-2,-5,-10,-16,-24] fixes the input columns of R.
-  static let tapDepths = [0, 31, 28, 23, 17, 9]
-  static let lastDepth = 31
+  let tapDepths: [Int]
+  let lastDepth: Int
 
-  init(file: SafeTensorFile) throws {
+  init(file: SafeTensorFile, donor: H3PlatoKeySelection.Donor) throws {
+    let layers = H3PlatoQwenDonor.Geometry(donor).layerCount
+    let expected: [Int] = switch donor {
+    case .qwen2B: [0, -2, -4, -8, -12, -18]
+    case .qwen4B: [0, -2, -5, -10, -16, -24]
+    }
     guard file.metadata["alignment"] == "forced_qwen_seg", file.metadata["has_te_lora"] == "true",
-      file.metadata["donor_layers"] == "[0, -2, -5, -10, -16, -24]",
+      let encoded = file.metadata["donor_layers"]?.data(using: .utf8),
+      try JSONDecoder().decode([Int].self, from: encoded) == expected,
       let rank = Float(file.metadata["lora_rank"] ?? ""), rank == 32,
       let alpha = Float(file.metadata["lora_alpha"] ?? ""), alpha == 32 else {
       throw H3CheckpointError.invalid("Unexpected trained H3 text adapter contract.")
     }
+    // HF hidden_states has one embedding plus one state per block. Its final state is normalized.
+    tapDepths = expected.map { $0 >= 0 ? $0 : layers + 1 + $0 }
+    lastDepth = layers - 1
     self.file = file
     scale = alpha / rank
   }

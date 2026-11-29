@@ -1,5 +1,32 @@
 # WeeTodd Studio implementation status
 
+## Qwen3.5-2B on the H3 dialogue test
+
+Studio’s independent H3 text-to-video path can run the Qwen3.5-2B affine 4-bit donor with the published ridge, trained text, and trained text + vision keys. A saved 2B recipe records the donor family and the selected key’s SHA-256. The worker verifies the pinned donor weights and configuration and projects the donor states into H3’s 5,120-wide text space. Ridge uses the normalized output after all 24 blocks. The trained keys use the original H3 vocabulary to align donor tokens and gather six fitted states at depths 0, 23, 21, 17, 13 and 7. The larger file’s vision weights are unused in these text-only renders. [Pinned 2B donor](https://huggingface.co/mlx-community/Qwen3.5-2B-MLX-4bit/tree/93760be4f1f69842a46bc13dbdc0f19e291392a3) · [Published H3 keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5)
+
+Against an independent reference using the same 2B weights, the minimum output-row cosine was 0.999735 for ridge and 0.999979 for both trained keys. Maximum relative L2 error was 2.99% and 0.72%, respectively. All 196 shared text tensors matched byte for byte across the two trained files, and both produced identical text conditioning. The 4B ridge and trained paths also passed their existing reference checks on the same worker.
+
+With the same structured prompt and seed 42817, Apple SpeechTranscriber and DictationTranscriber both recovered **“The blue cup is on the table.”** from the trained 2B text key and the trained 2B text + vision key. The two independently rendered MP4s were byte-identical, as were the decoded video frames and stereo audio. The 2B ridge key lost the opening words. SpeechTranscriber returned “is on the table” and DictationTranscriber returned “Blog is on the table”. Neither recognizer received the script.
+
+All five renders used a fresh instance of the same signed Swift worker on an M3 Ultra with 80 GPU cores and 256 GiB of unified memory. The jobs shared the BF16 H3 FL2VA transformer, four Turbo Euler evaluations, FP32 video decode, 896 × 512 canvas, 124 frames at 24 fps and 32 kHz stereo output. The fresh 4B and native 32B movies each matched their earlier control byte for byte.
+
+| Same prompt and seed | 2B trained text | 2B trained text + vision | 2B ridge | 4B trained text | 32B native Q8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Recognizer word edits out of seven (SpeechTranscriber) | 0 | 0 | 3 | 0 | 0 |
+| Key size (decimal MB) | 169.53 | 308.46 | 41.97 | 242.29 | — |
+| Encoder weights, key and sink on disk (GiB) | 1.76 | 1.89 | 1.64 | 3.05 | 25.57 |
+| Encoding after preflight (s) | 3.28 | 1.30 | 1.25 | 2.33 | 2.05 |
+| In-worker preflight and complete encoder phase (s) | 5.03 | 3.30 | 2.66 | 4.58 | 2.96 |
+| Full render, including preflight (s) | 289.00 | 296.84 | 304.48 | 294.10 | 298.36 |
+| Peak worker footprint through encoder release (GiB) | 0.91 | 0.92 | 0.54 | 1.04 | 1.12 |
+| Peak worker footprint for full render (GiB) | 7.27 | 7.27 | 7.24 | 7.32 | 7.32 |
+
+For trained 2B, trained 4B and native 32B, SpeechTranscriber placed the line at 2.04–4.14 seconds and gave identical word boundaries. DictationTranscriber measured a maximum difference from native of 60 ms for 2B and 30 ms for 4B. The frame-by-frame mouth-opening correlation to the native clip was 0.815 for 2B and 0.916 for 4B. In the speech window, the strongest correlation between mouth opening and audio energy occurred with mouth movement five frames after audio for all three. These measurements describe broad timing. Individual phoneme alignment was not scored.
+
+Full-render timings represent one run per file with warm filesystem caches and background CPU compilation during parts of the series. The two trained 2B files produced the same movie with a 7.84-second wall-time difference. Differences of that order between full renders require repeated trials to establish a speed advantage. [Studio setup](studio/README.md#models-loras-and-generation-presets)
+
+A separate encoder-only test alternated the 2B and 4B trained text donors across five matched pairs. Each used a fresh process, warmed files, the same production encoder objects and the original 532-byte prompt. Both returned 125 rows of 5,120 BF16 features. Median encoding was **1.14 s for 2B** (range 1.10–3.72) and **2.35 s for 4B** (2.34–3.08). Including validation and tokenization, medians were **2.82 s** (2.74–5.44) and **4.64 s** (4.50–5.34). Each donor reproduced its own output hash across all five observations.
+
 ## November 28 H3 trained text keys
 
 The two trained Qwen3.5-4B releases apply rank-32 adapter updates inside the donor. For each original H3 text token, the worker encodes its pieces with the donor tokenizer and takes the last donor row. It projects six layers in the fitted order into H3’s 5,120-wide text space and applies the published first-token sink. The two files share all 260 text tensors byte for byte. The larger release carries 199 additional vision tensors. This comparison exercises text-only generation. [Published keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5) · [Publisher’s encoder implementation](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders/tree/dd1d07a4c02fac7a7e31c6055598c9c18a69ac5d)

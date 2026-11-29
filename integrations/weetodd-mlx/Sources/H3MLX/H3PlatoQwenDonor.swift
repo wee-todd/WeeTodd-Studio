@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import MLX
 import MLXNN
 import TensorIO
@@ -6,6 +7,23 @@ import TensorIO
 /// The pinned MLX conversion has ordinary RMS scales (the source model's unit offset is already
 /// folded in), channel-last convolution kernels, and affine 4-bit matrices with group size 64.
 struct H3PlatoQwenDonor {
+  struct Geometry {
+    let width, layerCount, attentionHeads, kvHeads, valueHeads: Int
+
+    init(_ donor: H3PlatoKeySelection.Donor) {
+      switch donor {
+      case .qwen2B:
+        (width, layerCount, attentionHeads, kvHeads, valueHeads) = (2048, 24, 8, 2, 16)
+      case .qwen4B:
+        (width, layerCount, attentionHeads, kvHeads, valueHeads) = (2560, 32, 16, 4, 32)
+      }
+    }
+    var attentionWidth: Int { attentionHeads * 256 }
+    var valueWidth: Int { valueHeads * 128 }
+    var convolutionWidth: Int { 2 * 2048 + valueWidth }
+  }
+
+  let geometry: Geometry
   let file: SafeTensorFile
   let adapter: H3PlatoTextAdapter?
   private let root = "language_model.model."
@@ -15,13 +33,13 @@ struct H3PlatoQwenDonor {
   }
 
   private func linear(_ x: MLXArray, _ name: String) throws -> MLXArray {
-    let base = try quantizedMatmul(x, weight(name + ".weight"), scales: weight(name + ".scales"),
+    let base = try quantizedMM(x, weight(name + ".weight"), scales: weight(name + ".scales"),
       biases: weight(name + ".biases"), groupSize: 64, bits: 4)
     return try adapter?.addingUpdate(to: base, input: x, name: name) ?? base
   }
 
   private func embeddings(_ ids: [Int32]) throws -> MLXArray {
-    // The quantized vocabulary is ~358 MB. Read just the packed rows used by this prompt.
+    // Read just the packed embedding rows used by this prompt.
     func gather(_ suffix: String, columns: Int, packed: Bool) throws -> MLXArray {
       let name = root + "embed_tokens." + suffix
       let stride = UInt64(columns * (packed ? 4 : 2))
@@ -35,19 +53,19 @@ struct H3PlatoQwenDonor {
       }
       return concatenated(rows, axis: 0)
     }
-    return try dequantized(gather("weight", columns: 320, packed: true),
-      scales: gather("scales", columns: 40, packed: false), biases: gather("biases", columns: 40, packed: false),
+    return try dequantized(gather("weight", columns: geometry.width / 8, packed: true),
+      scales: gather("scales", columns: geometry.width / 64, packed: false), biases: gather("biases", columns: geometry.width / 64, packed: false),
       groupSize: 64, bits: 4)
   }
 
   func encode(_ ids: [Int32], selectedRows: [Int]?, progress: (Int, Int) throws -> Void) throws -> MLXArray {
     var hidden = try embeddings(ids)
     eval(hidden)
-    let lastDepth = adapter == nil ? 32 : H3PlatoTextAdapter.lastDepth
+    let lastDepth = adapter?.lastDepth ?? geometry.layerCount
     let indices = selectedRows.map { MLXArray($0.map(Int32.init)) }
     var captured: [Int: MLXArray] = [:]
     func capture(_ depth: Int) {
-      guard let indices, H3PlatoTextAdapter.tapDepths.contains(depth) else { return }
+      guard let indices, let adapter, adapter.tapDepths.contains(depth) else { return }
       let rows = hidden[indices]
       eval(rows)
       captured[depth] = rows
@@ -70,8 +88,8 @@ struct H3PlatoQwenDonor {
       capture(index + 1)
       try progress(index + 1, lastDepth)
     }
-    if adapter != nil {
-      let taps = try H3PlatoTextAdapter.tapDepths.map { depth in
+    if let adapter {
+      let taps = try adapter.tapDepths.map { depth in
         guard let rows = captured[depth] else { throw H3CheckpointError.invalid("Missing trained H3 text tap.") }
         return rows
       }
@@ -86,7 +104,7 @@ struct H3PlatoQwenDonor {
 
   private func attention(_ x: MLXArray, prefix: String) throws -> MLXArray {
     let count = x.dim(0)
-    let qAndGate = try linear(x, prefix + "q_proj").reshaped(count, 16, 512)
+    let qAndGate = try linear(x, prefix + "q_proj").reshaped(count, geometry.attentionHeads, 512)
     func rotary(_ features: MLXArray, name: String) throws -> MLXArray {
       let norm = try MLXFast.rmsNorm(features, weight: weight(prefix + name + "_norm.weight"), eps: 1e-6)
       let headsFirst = norm.transposed(1, 0, 2).expandedDimensions(axis: 0)
@@ -94,34 +112,34 @@ struct H3PlatoQwenDonor {
         base: 10_000_000, scale: 1, offset: 0)
     }
     let q = try rotary(qAndGate[.ellipsis, ..<256], name: "q")
-    let k = try rotary(linear(x, prefix + "k_proj").reshaped(count, 4, 256), name: "k")
-    let v = try linear(x, prefix + "v_proj").reshaped(count, 4, 256).transposed(1, 0, 2).expandedDimensions(axis: 0)
+    let k = try rotary(linear(x, prefix + "k_proj").reshaped(count, geometry.kvHeads, 256), name: "k")
+    let v = try linear(x, prefix + "v_proj").reshaped(count, geometry.kvHeads, 256).transposed(1, 0, 2).expandedDimensions(axis: 0)
     let attention = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: 1 / 16, mask: .causal)
-    let gate = sigmoid(qAndGate[.ellipsis, 256...]).reshaped(count, 4096)
-    return try linear(attention.transposed(0, 2, 1, 3).reshaped(count, 4096) * gate, prefix + "o_proj")
+    let gate = sigmoid(qAndGate[.ellipsis, 256...]).reshaped(count, geometry.attentionWidth)
+    return try linear(attention.transposed(0, 2, 1, 3).reshaped(count, geometry.attentionWidth) * gate, prefix + "o_proj")
   }
 
   private func recurrentAttention(_ x: MLXArray, prefix: String) throws -> MLXArray {
     let count = x.dim(0)
     let qkv = try linear(x, prefix + "in_proj_qkv")
-    let padded = concatenated([MLXArray.zeros([3, 8192], dtype: x.dtype), qkv], axis: 0)
+    let padded = concatenated([MLXArray.zeros([3, geometry.convolutionWidth], dtype: x.dtype), qkv], axis: 0)
     let conv = try silu(conv1d(padded.expandedDimensions(axis: 0), weight(prefix + "conv1d.weight"),
-      groups: 8192)).reshaped(count, 8192)
+      groups: geometry.convolutionWidth)).reshaped(count, geometry.convolutionWidth)
     func normalized(_ part: Range<Int>, scale: Float) -> MLXArray {
       let heads = conv[.ellipsis, part].reshaped(count, 16, 128)
       return MLXFast.rmsNorm(heads, weight: .mlxNone, eps: 1e-6) * MLXArray(scale).asType(x.dtype)
     }
     let q = normalized(0..<2048, scale: 1 / 128)
     let k = normalized(2048..<4096, scale: 1 / sqrt(128))
-    let v = conv[.ellipsis, 4096...].reshaped(count, 32, 128)
+    let v = conv[.ellipsis, 4096...].reshaped(count, geometry.valueHeads, 128)
     let step = try softplus(linear(x, prefix + "in_proj_a") + weight(prefix + "dt_bias"))
     let decay = try exp(-exp(weight(prefix + "A_log")) * step)
     let beta = try sigmoid(linear(x, prefix + "in_proj_b"))
     let out = Self.recurrence(q: q, k: k, v: v, decay: decay, beta: beta)
     let norm = try MLXFast.rmsNorm(out, weight: weight(prefix + "norm.weight"), eps: 1e-6)
-    let gate = try linear(x, prefix + "in_proj_z").reshaped(count, 32, 128)
+    let gate = try linear(x, prefix + "in_proj_z").reshaped(count, geometry.valueHeads, 128)
     let gated = (norm.asType(.float32) * silu(gate.asType(.float32))).asType(x.dtype)
-    return try linear(gated.reshaped(count, 4096), prefix + "out_proj")
+    return try linear(gated.reshaped(count, geometry.valueWidth), prefix + "out_proj")
   }
 
   // Each SIMD group maintains one value channel of a 128-wide recurrent memory.

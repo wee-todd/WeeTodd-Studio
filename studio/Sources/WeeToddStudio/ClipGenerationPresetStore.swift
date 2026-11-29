@@ -109,7 +109,7 @@ import StudioCore
   }
   func clipLibraryRuntime(for clip: Clip) throws -> RuntimeSettings {
     if !runtime.usesNativeH3, usesProjectedH3Encoder(clip) {
-      throw StudioError.invalid("Enable the Swift H3 renderer to use the projected Qwen3.5-4B text encoder.")
+      throw StudioError.invalid("Enable the Swift H3 renderer to use the projected Qwen3.5 text encoder.")
     }
     var result = runtime
     guard clip.usesNativeMovieUpscaler, let model = project.generationLibraryBindings?["clip-model:" + clip.id.uuidString] else { return result }

@@ -13,22 +13,30 @@ struct H3PlatoEncoderInspector: View {
   @AppStorage("weetodd.h3PlatoKeySHA256") private var rememberedKeySHA256 = ""
   @AppStorage("weetodd.h3PlatoSink") private var rememberedSink = ""
   @AppStorage("weetodd.h3PlatoTargetTokenizer") private var rememberedTarget = ""
+  @AppStorage("weetodd.h3Plato2BLinks") private var remembered2B = Data()
   @State private var checkingKey = false
 
   private var selected: H3PlatoEncoderLinks? { clip.generationSelection?.h3PlatoEncoder ?? profileLinks }
 
-  private func selectProjectedEncoder() {
-    if let profileLinks { set(profileLinks); return }
-    let remembered = H3PlatoEncoderLinks(donorDirectory: rememberedDonor, keyPath: rememberedKey, sinkPath: rememberedSink,
-      keySHA256: rememberedKey.isEmpty || rememberedKeySHA256.isEmpty ? nil : rememberedKeySHA256,
-      targetTokenizerPath: rememberedKey.isEmpty || rememberedTarget.isEmpty ? nil : rememberedTarget)
+  private func selectProjectedEncoder(_ donor: H3PlatoKeySelection.Donor) {
+    if let profileLinks, profileLinks.variant?.donor == donor { set(profileLinks); return }
+    let remembered: H3PlatoEncoderLinks
+    switch donor {
+    case .qwen2B:
+      remembered = (try? JSONDecoder().decode(H3PlatoEncoderLinks.self, from: remembered2B))
+        ?? H3PlatoEncoderLinks(keySHA256: donor.ridgeKey.keySHA256)
+    case .qwen4B:
+      remembered = H3PlatoEncoderLinks(donorDirectory: rememberedDonor, keyPath: rememberedKey, sinkPath: rememberedSink,
+        keySHA256: rememberedKey.isEmpty || rememberedKeySHA256.isEmpty ? nil : rememberedKeySHA256,
+        targetTokenizerPath: rememberedKey.isEmpty || rememberedTarget.isEmpty ? nil : rememberedTarget)
+    }
     let root = store.generationLibraryRootDirectory
     let session = store.documentSessionID, initial = store.selectedClip
     checkingKey = true
     Task {
       defer { checkingKey = false }
       let links = await Task.detached(priority: .userInitiated) {
-        H3PlatoEncoderLinks.initialSelection(library: root.isEmpty ? nil : URL(fileURLWithPath: root), remembered: remembered)
+        H3PlatoEncoderLinks.initialSelection(library: root.isEmpty ? nil : URL(fileURLWithPath: root), remembered: remembered, donor: donor)
       }.value
       guard store.documentSessionID == session, store.selectedClip == initial else { return }
       set(links)
@@ -56,11 +64,17 @@ struct H3PlatoEncoderInspector: View {
   }
 
   private func rememberAndApply(_ links: H3PlatoEncoderLinks) {
-    rememberedDonor = links.donorDirectory
-    rememberedKey = links.keyPath
-    rememberedKeySHA256 = links.keySHA256
-    rememberedSink = links.sinkPath
-    rememberedTarget = links.targetTokenizerPath ?? ""
+    switch links.variant?.donor {
+    case .qwen2B:
+      if let data = try? JSONEncoder().encode(links) { remembered2B = data }
+    case .qwen4B:
+      rememberedDonor = links.donorDirectory
+      rememberedKey = links.keyPath
+      rememberedKeySHA256 = links.keySHA256
+      rememberedSink = links.sinkPath
+      rememberedTarget = links.targetTokenizerPath ?? ""
+    case nil: return
+    }
     set(links)
   }
 
@@ -108,24 +122,32 @@ struct H3PlatoEncoderInspector: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
-      Picker("Text encoder", selection: Binding(get: { selected != nil }, set: { enabled in
-        if enabled { selectProjectedEncoder() } else { set(nil) }
+      Picker("Text encoder", selection: Binding(get: { selected?.variant?.donor }, set: { donor in
+        if let donor { selectProjectedEncoder(donor) } else { set(nil) }
       })) {
-        Text("Qwen3-VL-32B").tag(false).disabled(profileLinks != nil)
-        Text("Qwen3.5-4B · Plato’s Key").tag(true).disabled(!canSelect)
+        Text("Qwen3-VL-32B").tag(nil as H3PlatoKeySelection.Donor?).disabled(profileLinks != nil)
+        ForEach(H3PlatoKeySelection.Donor.allCases, id: \.self) { donor in
+          Text(donor.modelName + " · Plato’s Key").tag(Optional(donor)).disabled(!canSelect)
+        }
       }.accessibilityIdentifier("h3-text-encoder")
       if var links = selected {
-        Text("Independent text-to-video with generated audio. The trained text key reproduced the spoken test line. Wording can vary with the prompt and seed.")
+        Text(links.variant == .textLoRA
+          ? "Independent text-to-video with generated audio. This key reproduced the spoken test line. Wording can vary with the prompt and seed."
+          : "Independent text-to-video with generated audio.")
           .font(.caption2).foregroundStyle(.secondary)
         link("4-bit donor", value: links.donorDirectory) {
           guard let url = browse("4-bit donor", current: links.donorDirectory, directory: true) else { return }
-          links.donorDirectory = url.standardizedFileURL.resolvingSymlinksInPath().path
-          rememberAndApply(links)
+          guard let family = links.variant?.donor else { return }
+          do {
+            try H3PlatoEncoderLinks.validateDonor(url, expected: family)
+            links.donorDirectory = url.standardizedFileURL.resolvingSymlinksInPath().path
+            rememberAndApply(links)
+          } catch { store.error = error.localizedDescription }
         }
         Picker("Projection key", selection: Binding(get: { links.variant }, set: { variant in
           if let variant { chooseKey(links, variant: variant) }
         })) {
-          ForEach(H3PlatoKeySelection.Variant.allCases, id: \.self) { variant in
+          ForEach(H3PlatoKeySelection.Variant.allCases.filter { $0.donor == links.variant?.donor }, id: \.self) { variant in
             Text(H3PlatoEncoderLinks.label(for: variant)).tag(Optional(variant))
           }
         }.accessibilityIdentifier("h3-projection-key-variant")

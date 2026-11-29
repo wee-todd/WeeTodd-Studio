@@ -223,7 +223,7 @@ struct ModelSetupView: View {
       ForEach(preset.components) { component in
         componentRow(component)
       }
-      if preset.id == "swift-h3-plato-text" {
+      if preset.h3PlatoDonor != nil {
         HStack {
           VStack(alignment: .leading) {
             Text("Target tokenizer for trained keys").font(.subheadline.weight(.medium))
