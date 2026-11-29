@@ -362,6 +362,18 @@ still apply. The recipe-backed ComfyUI node delegates feature admission to the s
 requires an available FFmpeg bound into movie requests; an explicit node path may be supplied. Composable nodes remain separate engines.
 No new route is quality-qualified merely because its recipe exports or its header is admitted.
 
+### Finish a saved H3 take in LTX 2.5
+
+To finish an H3 take in LTX 2.5, enable **Save complete audio/video latents** before generating.
+In **Versions**, choose **Finish with LTX 2.5…** on the saved take. **Bridge draft** converts the
+H3 latent and decodes it with the LTX Conv VAE. **Three-step refinement** uses the saved H3
+prompt, seed and audio for three joint LTX updates. **MSR refinement** also conditions on one
+visual subject using Licon MSR V2. Use the first frame of the original take or choose a reference
+image. **Upscale reference with RelayVSR 2×** prepares that image before LTX conditioning.
+The canvas picker offers source size and admitted learned H3 upscale sizes. **Model files** shows
+the installed paths and lets you link individual components. The finished movie keeps the H3
+frame count, 24 FPS cadence and original dialogue. Select the new version to use it in the cut.
+
 ## Start here
 
 Source builds include Swift MLX H3 and LTX 2.5 workers, selected by default for supported

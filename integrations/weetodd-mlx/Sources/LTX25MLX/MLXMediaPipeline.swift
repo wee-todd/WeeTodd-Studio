@@ -527,13 +527,11 @@ public final class MLXMediaPipeline {
             let tile=try MLXVideoEncodeTilePlan(frames:plan.geometry.frames,
               width:plan.geometry.width,height:plan.geometry.height,
               maximumOwnedBufferBytes:videoActivationBytes)
-            let latent=try MLXTiledVideoEncoder.encode(guide:msrGuides[index],
-              checkpoint:URL(fileURLWithPath:request.videoCheckpoint),plan:tile) {
+            let tokens=try MLXMSRGuide.encode(guide:msrGuides[index],tile:tile,
+              checkpoint:URL(fileURLWithPath:request.videoCheckpoint),slotID:index+1,slots:slots) {
                 try report("msr_guide_encode:\(index+1)",$0,$1)
               }
-            let slot=try MLXMSRSlotEmbedding.embedding(slotID:index+1,state:slots)
-            let tokens=latent.reshaped([plan.geometry.videoTokens,128]).asType(.float32)+slot
-            eval(tokens);encoded.append(tokens)
+            encoded.append(tokens)
             try NativeMediaSource(path:resolved.references[index].path,
               sha256:resolved.references[index].sourceSHA256).verify()
             try report("msr_guide_ready",index+1,resolved.plans.count)

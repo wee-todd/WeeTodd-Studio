@@ -1,5 +1,49 @@
 # WeeTodd Studio implementation status
 
+## November 29 H3 dialogue finishing with a speaker reference
+
+Studio offers **Bridge draft**, **Three-step refinement** and **MSR refinement** on a saved
+H3 take with complete latents. MSR accepts a portrait or the take’s first frame. Its optional
+**Upscale reference with RelayVSR 2×** control processes the still before LTX encodes it.
+Each finish adds a version for review and keeps the original H3 dialogue.
+[Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
+
+The blue-cup speaker was generated from text at seed 42817. Frame zero of the original
+896 × 512 H3 take supplied the reference. All finishes used the same 1344 × 768 canvas,
+124 visible frames and 24 fps. The likeness comparison uses the original face across the
+remaining 123 frames, including when a 1792 × 1024 upscaled copy conditions the generation.
+
+| Dialogue finish | SFace likeness to frame zero ↑ | SFace likeness to matching H3 frame ↑ | Mouth-motion correlation with H3 during speech ↑ | Finish time |
+| --- | ---: | ---: | ---: | ---: |
+| Bridge draft | 0.7202 | 0.9286 | 0.917 | 13.45 s |
+| Three-step LTX | 0.5119 | 0.6966 | 0.776 | 165.0 s |
+| MSR 0.5, original reference | 0.7424 | 0.8527 | 0.837 | 293.1 s |
+| MSR 0.5, RelayVSR 2× reference | 0.7559 | 0.8510 | 0.783 | 287.6 s |
+| MSR 1.0, original reference | 0.7462 | 0.8564 | 0.854 | 295.9 s |
+| MSR 1.0, bicubic 2× reference | 0.7464 | 0.8532 | 0.852 | 296.7 s |
+| MSR 1.0, RelayVSR 2× reference | 0.7521 | 0.8526 | 0.834 | 300.4 s |
+
+With MSR at 1.0, RelayVSR sharpened lash and eyelid detail and improved likeness to the
+original still on 80 of 123 frames versus the raw reference. Ordinary bicubic enlargement
+gave nearly the same fixed-reference score as the raw image. The raw reference tracked the
+moving H3 face and mouth slightly more closely. All three retained the speaker, and all
+opened the mouth wider than H3 around the word “on.”
+
+With MSR at 0.5, RelayVSR yielded the highest fixed-portrait likeness in the test, improving
+96 of 123 frames over the original reference at that strength. It reduced median mouth
+opening during speech from 0.141 to 0.115 (original H3 was 0.096), while the timing of that
+opening followed the H3 performance less closely. Studio therefore leaves reference upscaling
+optional. The packaged saved-take path took **310.0 s** for this finish, including reference
+preparation, H3 spatial upscale and latent conversion. The packaged draft took **30.8 s**
+end to end and matched all 124 decoded frames and audio packets from the standalone draft.
+
+Table times on the M3 Ultra start with the converted latent. Preparing the RelayVSR image took
+another **10.4 s** and peaked at **9.46 GiB** of process physical footprint. Draft decode
+peaked at **10.37 GiB**, plain refinement at **10.74 GiB**, and the strength-1 MSR finishes
+at **10.93 GiB**. Each finish kept the original 32 kHz stereo PCM over the 124-frame
+presentation. Two unprompted recognizers recovered “The blue cup is on the table.” Mouth
+correlation measures speech motion across 50 frames. These results cover one take and seed.
+
 ## November 29 experimental H3 to LTX-2.5 video finishing
 
 The native H3 worker converts a completed Studio take's saved video latents with the published

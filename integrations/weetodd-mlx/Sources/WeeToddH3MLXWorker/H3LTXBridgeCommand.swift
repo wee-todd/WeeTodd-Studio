@@ -40,6 +40,8 @@ enum H3LTXBridgeCommand {
       !files.fileExists(atPath: output.path) else {
       throw H3CheckpointError.invalid("Supply an H3 latent input and a new SafeTensors output in an existing directory.")
     }
+    let inferenceLease = try H3MLXWorker.acquireInferenceLease()
+    defer { inferenceLease.release() }
     let start = Date()
     GPU.metallib = try NativeMLXMetalLibrary.resolve(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
     let video = try normalizedVideo(input, frames: frames, width: width, height: height)

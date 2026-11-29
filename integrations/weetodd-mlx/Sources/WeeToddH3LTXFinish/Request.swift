@@ -54,6 +54,24 @@ struct Request: Decodable {
   let latent: String?, rgb: String?, geometry: String?, sourcePCM: String?, sourceRecipe: String?
   let gemma: String?, transformer: String?, connector: String?, distillLoRA: String?, audioVAE: String?
   let ffmpeg: String?
+  let msr: MSR?
+  struct MSR: Decodable {
+    let adapter: String, image: String
+    let strength: Float
+  }
+
+  func subject(at root: URL, target: AVGeometry, maximumOwnedBufferBytes: Int) throws -> BridgeMSR? {
+    guard let msr else { return nil }
+    guard mode == .refine else { throw BenchmarkError.invalid("MSR conditioning requires refine mode.") }
+    guard msr.strength.isFinite, msr.strength > 0, msr.strength <= 3 else {
+      throw BenchmarkError.invalid("MSR adapter strength must be finite, greater than zero and at most 3.")
+    }
+    let adapter = try resolve(msr.adapter, relativeTo: root, name: "msr.adapter")
+    let image = try resolve(msr.image, relativeTo: root, name: "msr.image")
+    return try BridgeMSR(adapter: adapter, strength: msr.strength,
+      guide: MLXMSRSubjectGuide(image: image, target: target, maximumOwnedBufferBytes: maximumOwnedBufferBytes))
+  }
+
   struct Recipe: Decodable {
     struct Config: Decodable { let seed: UInt64 }
     let engine: String, prompt: String, config: Config

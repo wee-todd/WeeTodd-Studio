@@ -1,8 +1,71 @@
+import AppKit
 import AVFoundation
+import MLX
 import XCTest
 @testable import WeeToddH3LTXFinish
 
 final class H3LTXFinishTests: XCTestCase {
+  private func request(mode: String = "refine", strength: Float? = nil) throws -> Request {
+    var json: [String: Any] = ["mode": mode, "output": "out", "videoVAE": "vae"]
+    if let strength {
+      json["msr"] = ["adapter": "msr.safetensors", "image": "subject.png", "strength": strength] as [String: Any]
+    }
+    return try JSONDecoder().decode(Request.self, from: JSONSerialization.data(withJSONObject: json))
+  }
+
+  func testOptionalMSRRequiresRefineAndSupportedStrength() throws {
+    let target = try BridgeGeometry(width: 64, height: 64, frames: 5, fps: 24).model
+    let root = FileManager.default.temporaryDirectory
+    for mode in ["decode", "encode-rgb", "refine"] {
+      XCTAssertNil(try request(mode: mode).subject(at: root, target: target, maximumOwnedBufferBytes: 2 << 30))
+    }
+    for mode in ["decode", "encode-rgb"] {
+      XCTAssertThrowsError(try request(mode: mode, strength: 1).subject(at: root, target: target, maximumOwnedBufferBytes: 2 << 30)) {
+        XCTAssertTrue(String(describing: $0).contains("requires refine"))
+      }
+    }
+    for strength: Float in [-1, 0, 3.01] {
+      XCTAssertThrowsError(try request(strength: strength).subject(at: root, target: target, maximumOwnedBufferBytes: 2 << 30)) {
+        XCTAssertTrue(String(describing: $0).contains("strength"))
+      }
+    }
+  }
+
+  func testMSRAddsCleanSlotRowsAfterUnchangedTargetNoise() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes:nil, pixelsWide:64, pixelsHigh:64,
+      bitsPerSample:8, samplesPerPixel:3, hasAlpha:false, isPlanar:false, colorSpaceName:.deviceRGB,
+      bytesPerRow:0, bitsPerPixel:0))
+    try XCTUnwrap(bitmap.representation(using:.png, properties:[:])).write(to:root.appendingPathComponent("subject.png"))
+    try Data([1]).write(to:root.appendingPathComponent("msr.safetensors"))
+    let target = try BridgeGeometry(width: 64, height: 64, frames: 5, fps: 24).model
+    let msr = try XCTUnwrap(request(strength: 0.75).subject(at: root, target: target, maximumOwnedBufferBytes: 2 << 30))
+    XCTAssertEqual(msr.strength, 0.75)
+    XCTAssertEqual(msr.guide.geometry.frames, 33)
+    XCTAssertEqual(msr.guide.imageSHA256.count, 64)
+    let layout = msr.guide.layout, guideRows = msr.guide.geometry.videoTokens
+    XCTAssertEqual(layout.groupRows, [target.videoTokens,guideRows])
+    XCTAssertEqual(layout.positions[target.videoTokens*3], msr.guide.geometry.videoPositions[0] - 1/24)
+    try Device.withDefaultDevice(.cpu) {
+      let cleanVideo = MLXArray.ones([target.videoTokens,128]), cleanAudio = MLXArray.ones([target.audioFrames,128])
+      let sigma: Float = 0.909375
+      let targets = bridgeNoisedTargets(video: cleanVideo, audio: cleanAudio, seed: 42, sigma: sigma)
+      let (next, videoKey) = MLXRandom.split(key: MLXRandom.key(42))
+      let (_, audioKey) = MLXRandom.split(key: next)
+      let baselineVideo = cleanVideo*(1-sigma) + MLXRandom.normal(cleanVideo.shape, key:videoKey)*sigma
+      let baselineAudio = cleanAudio*(1-sigma) + MLXRandom.normal(cleanAudio.shape, key:audioKey)*sigma
+      let reference = MLXArray.ones([guideRows,128])*3
+      let prepared = try layout.prepare(generated: targets.video, references: [reference])
+      XCTAssertEqual(prepared.latent[0..<target.videoTokens].asArray(Float.self), baselineVideo.asArray(Float.self))
+      XCTAssertEqual(targets.audio.asArray(Float.self), baselineAudio.asArray(Float.self))
+      XCTAssertEqual(prepared.latent[target.videoTokens...].asArray(Float.self), reference.asArray(Float.self))
+      XCTAssertEqual(prepared.condition.mask, [Float](repeating:1,count:target.videoTokens) + [Float](repeating:0,count:guideRows))
+      XCTAssertEqual(prepared.attentionTemplates.shape, [2,layout.videoTokens])
+    }
+  }
+
   func testPublishingPreflightRequiresExactEncoderNamesAndSuccessfulDiscovery() throws {
     let list = " V.S..D ffv1 FFmpeg video codec 1\n V....D libx264 H.264\n A....D aac AAC\n A..... pcm_f32le PCM"
     XCTAssertNoThrow(try BridgeBenchmark.requirePublishingEncoders(list))

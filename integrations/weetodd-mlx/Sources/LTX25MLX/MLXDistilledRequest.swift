@@ -449,6 +449,17 @@ public struct MLXMSRReference:Codable,Sendable {
     case sizePolicy="size_policy",referenceFrames="reference_frames"
     case strength,attentionStrength="attention_strength"
   }
+  /// Full-strength single-subject conditioning used when refining an existing video latent.
+  init(subject: URL, sha256: String) {
+    path = subject.path
+    sourceSHA256 = sha256
+    role = "subject"
+    priority = "primary"
+    sizePolicy = "quality"
+    referenceFrames = "33"
+    strength = 1
+    attentionStrength = 1
+  }
   public init(from decoder:Decoder) throws {
     let c=try decoder.container(keyedBy:CodingKeys.self)
     guard Set(c.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {

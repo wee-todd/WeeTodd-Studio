@@ -1,8 +1,9 @@
 # Native RelayVSR 2× and 4×
 
-`WeeToddRelayVSR` upscales local SDR video on Apple Silicon. Swift MLX runs the
-Wan keyframe transformer and Flash reconstruction network on Metal.
-AVFoundation reads the source and writes an HEVC QuickTime movie.
+`WeeToddRelayVSR` upscales local SDR video at 2× or 4× and individual reference
+images at 2× on Apple Silicon. Swift MLX runs the Wan keyframe transformer and
+Flash reconstruction network on Metal. Video jobs use AVFoundation and produce
+an HEVC QuickTime movie. Still-image jobs produce a PNG.
 
 ## WeeTodd Studio
 
@@ -62,6 +63,20 @@ Metal working set without loading weights. Output dimensions are exactly the sel
 multiple of the source dimensions, even above 4K; there is no delivery-size cap.
 The source must fit memory admission and the hardware encoder must support the raster.
 Cross-platform pixel parity against the CUDA reference remains unqualified.
+
+## Upscale a still MSR reference
+
+Use the native 2× pair to prepare a PNG for an LTX subject slot. This runs the Wan keyframe
+network once, uses that endpoint for both ends of the Flash reconstruction, and writes RGB
+directly to a new PNG. The model uses four steps, seed 42 and detail gain 1.
+
+```sh
+WeeToddRelayVSR image speaker.png speaker-relay2x.png --models "$RELAYVSR_MODEL_DIR" --preflight
+WeeToddRelayVSR image speaker.png speaker-relay2x.png --models "$RELAYVSR_MODEL_DIR"
+```
+
+**Upscale reference with RelayVSR 2×** in Studio prepares the selected MSR portrait for the
+same [saved H3 take](../../studio/README.md#finish-a-saved-h3-take-in-ltx-25). Video dimensions and cadence come from the take.
 
 ## Qualified attention work skipping
 

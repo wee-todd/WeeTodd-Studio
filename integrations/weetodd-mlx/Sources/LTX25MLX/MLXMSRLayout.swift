@@ -4,7 +4,7 @@ import LTX25Engine
 
 /// Independently encoded MSR image groups. The target remains first, then
 /// learned slots one through five occupy prepended negative reference times.
-struct MLXMSRLayout {
+package struct MLXMSRLayout {
   struct Group:Sendable {
     let geometry:AVGeometry
     let strength:Float
@@ -15,9 +15,9 @@ struct MLXMSRLayout {
   }
   let target:AVGeometry
   let groups:[Group]
-  let groupRows:[Int]
-  let videoTokens:Int
-  let positions:[Float]
+  package let groupRows:[Int]
+  package let videoTokens:Int
+  package let positions:[Float]
 
   init(target:AVGeometry,groups:[Group]) throws {
     guard (1...5).contains(groups.count),groups.allSatisfy({ group in
@@ -40,7 +40,7 @@ struct MLXMSRLayout {
     self.target=target;self.groups=groups;groupRows=rows;videoTokens=count;positions=values
   }
 
-  func prepare(generated:MLXArray,references:[MLXArray]) throws
+  package func prepare(generated:MLXArray,references:[MLXArray]) throws
     -> (latent:MLXArray,condition:MLXVideoDenoiseCondition,attentionTemplates:MLXArray) {
     guard generated.dtype == .float32,generated.shape == [target.videoTokens,128],
       references.count == groups.count,

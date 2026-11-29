@@ -19,6 +19,13 @@ import UniformTypeIdentifiers
     try FileHandle.standardOutput.write(contentsOf: line + Data([10]))
   }
 
+  static func acquireInferenceLease() throws -> NativeInferenceLease {
+    try NativeInferenceLease.acquire {
+      try? emit(["event": "progress", "stage": "waiting", "fraction": 0,
+        "message": "Waiting for another local inference job"])
+    }
+  }
+
   private static func readRequest(_ path: String) throws -> Data {
     guard path.hasPrefix("/"), !path.utf8.contains(0) else {
       throw invalid("An absolute request path is required.")
@@ -735,10 +742,7 @@ import UniformTypeIdentifiers
       throw invalid("The H3 output parent must exist and the destination must be new.")
     }
 
-    let inferenceLease = try NativeInferenceLease.acquire {
-      try? emit(["event": "progress", "stage": "waiting", "fraction": 0,
-        "message": "Waiting for another local inference job"])
-    }
+    let inferenceLease = try acquireInferenceLease()
     defer { inferenceLease.release() }
 
     Memory.clearCache()

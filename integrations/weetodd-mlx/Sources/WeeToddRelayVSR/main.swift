@@ -6,11 +6,16 @@ import Darwin
 
 @main
 struct WeeToddRelayVSR {
+  private enum Result: Sendable {
+    case movie(RelayMovieResult)
+    case still(RelayMovie.Admission)
+  }
   private static let usage = """
     Usage: WeeToddRelayVSR INPUT OUTPUT.mov --models DIRECTORY
            [--scale 2|4] [--steps 1|4] [--seed INTEGER] [--interval FRAMES] [--detail 0…2] [--frames LIMIT]
            [--source-start SECONDS] [--source-duration SECONDS]
            [--preflight]
+    WeeToddRelayVSR image INPUT_IMAGE OUTPUT.png --models DIRECTORY [--preflight]
 
     Native RelayVSR 2× or 4× on Apple Silicon. Source timestamps and audio are preserved.
     """
@@ -19,6 +24,8 @@ struct WeeToddRelayVSR {
     var arguments = Array(CommandLine.arguments.dropFirst())
     let studio = arguments.first == "--studio"
     if studio { arguments.removeFirst() }
+    let still = arguments.first == "image"
+    if still { arguments.removeFirst() }
     let preflight = arguments.contains("--preflight")
     arguments.removeAll { $0 == "--preflight" }
     do {
@@ -28,6 +35,9 @@ struct WeeToddRelayVSR {
       }
       guard arguments.count >= 4, arguments.count.isMultiple(of: 2) else {
         throw RelayVSRError.invalid(usage)
+      }
+      if still && (arguments.count != 4 || arguments[2] != "--models") {
+        throw RelayVSRError.invalid("Reference images use native 2×, four steps, seed 42 and detail 1. Supply INPUT OUTPUT.png --models DIRECTORY.")
       }
       var options = RelayMovieOptions()
       var models: URL?
@@ -78,7 +88,7 @@ struct WeeToddRelayVSR {
         GPU.metallib = library
       }
       let started = Date()
-      if preflight {
+      if preflight && !still {
         let admission = try await RelayMovie.preflight(input: URL(fileURLWithPath: arguments[0]), modelDirectory: models, options: options)
         let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(admission))
         emit(["status": "ok", "result": ["preflight": true, "inference": false, "admission": body]])
@@ -88,14 +98,19 @@ struct WeeToddRelayVSR {
         if studio { emit(["event": "progress", "message": message]) }
         else { FileHandle.standardError.write(Data((message + "\n").utf8)) }
       }
-      let render = Task.detached { [arguments, models, options] in
+      let render = Task.detached { [arguments, models, options] () throws -> Result in
+        if still {
+          return try .still(RelayStill.process(input: URL(fileURLWithPath: arguments[0]),
+            output: URL(fileURLWithPath: arguments[1]), models: models, preflight: preflight,
+            onWait: { report("Waiting for the native inference slot…") }))
+        }
         let movie = try await RelayMovie.upscale(input: URL(fileURLWithPath: arguments[0]),
           output: URL(fileURLWithPath: arguments[1]), modelDirectory: models, options: options,
           onWait: { report("Waiting for the native inference slot…") }) { count in
           if count == 1 || count.isMultiple(of: 15) { report("RelayVSR wrote \(count) frames") }
         }
         try Task.checkCancellation()
-        return movie
+        return .movie(movie)
       }
       signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
       let signals = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
@@ -108,10 +123,17 @@ struct WeeToddRelayVSR {
         if owner > 1, Darwin.kill(owner, 0) != 0, errno == ESRCH { render.cancel() }
       }
       parent.resume(); defer { parent.cancel(); signals.forEach { $0.cancel() } }
-      let movie = try await render.value
+      let result = try await render.value
       guard !render.isCancelled else { throw CancellationError() }
       let elapsed = Date().timeIntervalSince(started)
-      if studio {
+      if case .still(let admission) = result {
+        let descriptor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(admission))
+        var info: [String: Any] = ["preflight": preflight, "inference": !preflight, "admission": descriptor,
+          "seconds": elapsed, "metadata": ["task": "reference_image_upscale", "model": "relayvsr-x2",
+            "steps": 4, "seed": 42, "detail": 1]]
+        if !preflight { info["image"] = arguments[1] }
+        emit(["status": "ok", "result": info])
+      } else if case .movie(let movie) = result, studio {
         emit(["status": "ok", "result": ["video": arguments[1], "seconds": elapsed,
           "usable_source_in": movie.sourceIn, "usable_duration": movie.duration,
           "metadata": ["task": "video_upscale", "frames": movie.frames, "model": "relayvsr-x\(options.scale.rawValue)", "scale": options.scale.rawValue]]])

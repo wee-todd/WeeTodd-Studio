@@ -91,14 +91,15 @@ def test_h3_mlx_worker_reuses_verified_metal_library_and_rejects_tampering(
                   for name in ("WeeToddLTXWorker", "mlx.metallib", "Notices.txt")}}))
     h3 = source / "h3-mlx-distribution"
     h3.mkdir()
-    for name in ("WeeToddH3MLXWorker", "Notices.txt"):
+    for name in ("WeeToddH3MLXWorker", "WeeToddH3LTXFinish", "Notices.txt"):
         (h3 / name).write_text(name + " fixture")
     (h3 / "WeeToddH3MLXWorker").chmod(0o755)
+    (h3 / "WeeToddH3LTXFinish").chmod(0o755)
     (h3 / "manifest.json").write_text(json.dumps({
         "format": "weetodd-h3-mlx-worker-v1", "protocol": 1,
         "sharedMetalLibrary": "LTXNative/mlx.metallib",
         "files": {name: build_h3_mlx_worker.digest(h3 / name)
-                  for name in ("WeeToddH3MLXWorker", "Notices.txt")}}))
+                  for name in ("WeeToddH3MLXWorker", "WeeToddH3LTXFinish", "Notices.txt")}}))
     app = packager.package_app(source, "release", ltx_worker=ltx, h3_mlx_worker=h3)
     assert (app / "Contents/MacOS/WeeToddH3MLXWorker").is_file()
     assert (app / "Contents/Resources/LTXNative/mlx.metallib").is_file()
@@ -108,7 +109,9 @@ def test_h3_mlx_worker_reuses_verified_metal_library_and_rejects_tampering(
         h3 / "WeeToddH3MLXWorker")
     assert installed["files"]["WeeToddH3MLXWorker"] == build_h3_mlx_worker.digest(
         app / "Contents/MacOS/WeeToddH3MLXWorker")
-    (h3 / "WeeToddH3MLXWorker").write_text("tampered")
+    assert installed["files"]["WeeToddH3LTXFinish"] == build_h3_mlx_worker.digest(
+        app / "Contents/MacOS/WeeToddH3LTXFinish")
+    (h3 / "WeeToddH3LTXFinish").write_text("tampered")
     with pytest.raises(ValueError, match="hash mismatch"):
         packager.package_app(source, "release", ltx_worker=ltx, h3_mlx_worker=h3)
     assert (app / "Contents/MacOS/WeeToddH3MLXWorker").read_text() == "WeeToddH3MLXWorker fixture"

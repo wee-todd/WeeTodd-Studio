@@ -1004,9 +1004,11 @@ Ripple stays experimental.
 
 ## Nodes and native renderer reference
 
-For a finished H3 take, the [experimental H3 to LTX-2.5 benchmark](benchmarks/h3_ltx_bridge/README.md)
-converts saved video latents and compares a convolutional VAE decode with three-step
-LTX refinement while retaining the H3 soundtrack. It runs in native Swift MLX on Apple Silicon.
+For a saved H3 take, open **Versions → Finish with LTX 2.5…**. Choose **Bridge draft** for
+a quick decode, **Three-step refinement** for more detail, or **MSR refinement** to guide the
+speaker’s appearance with one image. RelayVSR can prepare that image at 2× before MSR encoding.
+All three finishes keep the H3 soundtrack. [Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
+· [Native commands and benchmark](benchmarks/h3_ltx_bridge/README.md)
 
 <details>
 <summary>Expand the complete ComfyUI and native renderer reference</summary>

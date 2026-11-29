@@ -23,6 +23,8 @@ enum H3LTXSourceCommand {
       !files.fileExists(atPath: output.path) else {
       throw H3CheckpointError.invalid("Supply a new output directory inside an existing parent.")
     }
+    let inferenceLease = try H3MLXWorker.acquireInferenceLease()
+    defer { inferenceLease.release() }
     let started = Date()
     let (manifest, rows) = try H3JointLatentArtifact.loadForExport(manifestURL: input)
     let source = try manifest.geometry

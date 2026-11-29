@@ -51,7 +51,7 @@ public enum RelayMovie {
     public let scale: Int, outputWidth: Int, outputHeight: Int
     public let estimatedBytes: UInt64
   }
-  private static func validateModels(_ root: URL, scale: NativeRelayVSRScale) throws -> URL {
+  static func validateModels(_ root: URL, scale: NativeRelayVSRScale) throws -> URL {
     let folder = try scale.resolveDirectory(root)
     let wan = try SafeTensorFile(url: folder.appendingPathComponent(scale.checkpointNames[0]))
     let flash = try SafeTensorFile(url: folder.appendingPathComponent(scale.checkpointNames[1]))

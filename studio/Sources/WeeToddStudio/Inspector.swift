@@ -298,6 +298,13 @@ struct ClipInspector: View {
         if let selectedVersion = clip.versions.last(where: { $0.path == clip.sourcePath }) {
           RenderStatsView(stats: selectedVersion.stats)
         }
+        if store.h3BridgeSourceID != nil {
+          HStack {
+            ProgressView().controlSize(.small)
+            Text(store.videoUpscaleStatus).font(.caption)
+            Button("Cancel finish") { store.cancelVideoProcessing() }
+          }
+        }
         DisclosureGroup("Versions · \(clip.versions.count)") {
           ForEach(clip.versions.reversed()) { v in
             Button {
@@ -306,13 +313,17 @@ struct ClipInspector: View {
               HStack {
                 Image(systemName: "play.rectangle")
                 Text(v.created, style: .time)
-                if let lineage = v.processingLineage {
+                if let mode = v.bridgeFinishMode { Text(mode.label).foregroundStyle(.secondary) }
+                else if let lineage = v.processingLineage {
                   Text(lineage.label).foregroundStyle(.secondary)
                 } else if clip.videoProcessing != nil { Text("Original").foregroundStyle(.secondary) }
                 Spacer()
                 Text("Seed \(v.seed)").foregroundStyle(.secondary)
               }
             }.font(.caption)
+            if clip.engine == .h3, v.jointLatentArtifact != nil, v.sceneMembers == nil {
+              H3BridgeFinishButton(clip: clip, source: v)
+            }
             if let settings = v.generationSettings {
               Text("Steps: \(settings.controls.evaluations.map(String.init) ?? "custom")"
                 + (settings.controls.refinementSteps.map { " · refinement: \($0)" } ?? ""))

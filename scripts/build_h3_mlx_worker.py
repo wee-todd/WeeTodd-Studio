@@ -10,19 +10,21 @@ from pathlib import Path
 
 from build_h3_worker import digest
 
+PRODUCTS = ("WeeToddH3MLXWorker", "WeeToddH3LTXFinish")
+
 
 def build_worker(root, *, swift="swift", env=None, build_arguments=("--build-system", "native")):
     package = Path(root) / "integrations/weetodd-mlx"
-    subprocess.run(
-        [str(swift), "build", "--package-path", str(package), "-c", "release",
-         "--product", "WeeToddH3MLXWorker", "--jobs", "2",
-         "--disable-automatic-resolution", *build_arguments, "-Xcxx", "-DNDEBUG"],
-        check=True, env=env,
-    )
+    for product in PRODUCTS:
+        subprocess.run(
+            [str(swift), "build", "--package-path", str(package), "-c", "release",
+             "--product", product, "--jobs", "2", "--disable-automatic-resolution",
+             *build_arguments, "-Xcxx", "-DNDEBUG"], check=True, env=env,
+        )
     folder = package / ".build/h3-mlx-worker-distribution"
     folder.mkdir(exist_ok=True)
-    shutil.copy2(package / ".build/release/WeeToddH3MLXWorker",
-                 folder / "WeeToddH3MLXWorker")
+    for product in PRODUCTS:
+        shutil.copy2(package / ".build/release" / product, folder / product)
     dependencies = package / ".build/checkouts/mlx-swift"
     notices = ["WeeTodd Swift MLX H3 worker — independently implemented inference.\n"]
     for relative in ("LICENSE", "Source/Cmlx/mlx/LICENSE",
@@ -34,7 +36,7 @@ def build_worker(root, *, swift="swift", env=None, build_arguments=("--build-sys
         "format": "weetodd-h3-mlx-worker-v1", "protocol": 1,
         "sharedMetalLibrary": "LTXNative/mlx.metallib",
         "files": {name: digest(folder / name)
-                  for name in ("WeeToddH3MLXWorker", "Notices.txt")},
+                  for name in (*PRODUCTS, "Notices.txt")},
         "dependencies": json.loads((package / "Package.resolved").read_text())["pins"],
     }
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -44,7 +46,7 @@ def build_worker(root, *, swift="swift", env=None, build_arguments=("--build-sys
 def install_worker(distribution, macos, resources):
     folder = Path(distribution)
     manifest = json.loads((folder / "manifest.json").read_text())
-    names = {"WeeToddH3MLXWorker", "Notices.txt"}
+    names = {*PRODUCTS, "Notices.txt"}
     if (manifest.get("format") != "weetodd-h3-mlx-worker-v1"
             or manifest.get("protocol") != 1
             or manifest.get("sharedMetalLibrary") != "LTXNative/mlx.metallib"
@@ -57,7 +59,8 @@ def install_worker(distribution, macos, resources):
             raise ValueError("Swift MLX H3 worker distribution hash mismatch")
     notices = resources / "H3MLXNative"
     notices.mkdir(parents=True)
-    shutil.copy2(folder / "WeeToddH3MLXWorker", macos / "WeeToddH3MLXWorker")
+    for product in PRODUCTS:
+        shutil.copy2(folder / product, macos / product)
     for name in ("Notices.txt", "manifest.json"):
         shutil.copy2(folder / name, notices / name)
 
@@ -68,9 +71,10 @@ def record_installed_signature(macos, resources):
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("format") != "weetodd-h3-mlx-worker-v1":
         raise ValueError("Invalid installed Swift MLX H3 worker manifest")
-    original = manifest["files"]["WeeToddH3MLXWorker"]
-    manifest["distributionBinarySHA256"] = original
-    manifest["files"]["WeeToddH3MLXWorker"] = digest(macos / "WeeToddH3MLXWorker")
+    manifest["distributionBinarySHA256"] = manifest["files"]["WeeToddH3MLXWorker"]
+    manifest["distributionProductSHA256"] = {p: manifest["files"][p] for p in PRODUCTS}
+    for product in PRODUCTS:
+        manifest["files"][product] = digest(macos / product)
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 

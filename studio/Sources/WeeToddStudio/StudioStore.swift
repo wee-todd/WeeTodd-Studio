@@ -643,6 +643,7 @@ extension Encodable {
   @Published var videoUpscalePresets: [VideoUpscalePreset] = []
   @Published var videoUpscalePresetName = ""
   var videoUpscaleTask: Task<Void, Never>?
+  @Published var h3BridgeSourceID: UUID?
   var videoProcessingCancellation: NativeHeadlessCancellation?
   @Published var showVoice = false
   @Published var showVoiceLibrary = false
@@ -1335,6 +1336,9 @@ extension Encodable {
         p.clips[i].motionDirectory = try collect(p.clips[i].motionDirectory)
         for j in p.clips[i].versions.indices {
           p.clips[i].versions[j].path = try collect(p.clips[i].versions[j].path)
+          if p.clips[i].versions[j].bridgeFinishMode != nil {
+            p.clips[i].versions[j].recipePath = try collect(p.clips[i].versions[j].recipePath)
+          }
           if var lineage = p.clips[i].versions[j].processingLineage {
             lineage.source = FlashVSRFile(path: try collect(lineage.source.path), sha256: lineage.source.sha256, bytes: lineage.source.bytes)
             lineage.receiptPath = try collect(lineage.receiptPath)

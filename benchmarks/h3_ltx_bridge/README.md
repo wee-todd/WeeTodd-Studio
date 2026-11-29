@@ -1,6 +1,6 @@
 # H3 → LTX 2.5 finishing benchmark
 
-This Apple Silicon tool compares direct Conv VAE decode with a three-evaluation native joint LTX finish. Use Xcode and its Metal toolchain, FFmpeg with FFV1/H.264/AAC, and installed checkpoints. From the repository root, build the two experimental commands and their Metal kernels.
+Studio offers **Bridge draft**, **Three-step refinement**, and **MSR refinement** for a saved native H3 take with complete latents. See the [Studio controls](../../studio/README.md#finish-a-saved-h3-take-in-ltx-25). To run the same stages from the command line, use Xcode with its Metal toolchain, FFmpeg with FFV1/H.264/AAC, and installed checkpoints. From the repository root, build the native workers and their Metal kernels.
 
 ```sh
 pkg=integrations/weetodd-mlx
@@ -40,5 +40,28 @@ Set the conversion geometry to the actual H3 input. The converter accepts a save
 - **Float RGB control.** Set `mode` to `encode-rgb`. Supply `output`, `videoVAE`, `rgb` and `geometry`. The geometry JSON contains numeric `width`, `height`, `frames` and `fps`. The raw input is signed [-1,1] little-endian Float32, FHWC, emitted by the H3 decoder at the target canvas. The encoder repeats the last RGB frame up to the next 8n+1 frame count, encodes the whole volume, and writes normalized `video.safetensors` for either finish mode.
 
 Each visible video keeps the native H3 frame count and 24 fps. The benchmark preserves the source file, writes the matching original PCM interval to `presentation.wav`, keeps an FFV1 video-only intermediate, and muxes H.264/AAC into `render.mp4`. The refined audio latent participates in joint sampling. The presentation soundtrack comes from the original PCM. The input validation accepts the small native H3 audio rounding difference. The output directory is published only on success. Its `receipt.json` records the request, geometry, model settings, elapsed time and peak MLX allocation.
+
+## Refine with a speaker reference
+
+For a dialogue comparison, keep the source take, prompt, seed and PCM fixed. Add this `msr` object to a `refine` request and choose a new output directory. Use a single portrait or frame zero of the original H3 take.
+
+```json
+"msr": {
+  "adapter": "models/LTX-2.5-Licon-MSR-V2.safetensors",
+  "image": "speaker.png",
+  "strength": 1.0
+}
+```
+
+`strength` controls the MSR adapter. The image occupies subject slot one, uses the complete target canvas, and enters self-attention at a negative time position. The worker checks that the reference tokens are unchanged after the three updates. The original H3 speech still supplies the presentation audio. [Licon MSR V2](https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference/tree/aa19b48f845995525d8ace60cdc89b842e951ce6)
+
+To test learned upscaling, prepare a second reference and submit the same MSR request with just the image path and output directory changed.
+
+```sh
+swift build --build-system native --package-path "$pkg" -c release --product WeeToddRelayVSR -Xcxx -DNDEBUG
+"$bin/WeeToddRelayVSR" image speaker.png speaker-relay2x.png --models "$RELAYVSR_MODEL_DIR"
+```
+
+The PNG is twice the input dimensions. MSR fits it onto the same conditioning canvas as the original. The reference preparation uses four [RelayVSR](../../integrations/weetodd-mlx/RELAYVSR.md) steps with seed 42 and detail gain 1. The video keeps its saved H3 seed.
 
 The [JR adapter and timing contract](https://github.com/Goldlionren/ComfyUI_JR_MiniMaxH3Node/blob/cf8a27ac1b2a433c80a825e35dedde676e91122b/utils/h3_ltx_bridge.py) retains the source timeline. The [Spark checkpoint configuration](https://github.com/NVlabs/Sana/blob/144085566a866f9784f3798d4c8d1603f3adbccf/models/minimax_h3/Sol-H3-Spark/configs/checkpoints.json) identifies the original development transformer and rank-450 distillation adapter.

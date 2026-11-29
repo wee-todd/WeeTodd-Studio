@@ -51,6 +51,10 @@ import MLX
       try parent.resourceValues(forKeys:[.isDirectoryKey]).isDirectory == true else {
       throw BenchmarkError.invalid("Use a new output directory under an existing parent.")
     }
+    let inferenceLease = try preflight ? nil : NativeInferenceLease.acquire {
+      try? event("waiting", ["message": "Waiting for another local inference job"])
+    }
+    defer { inferenceLease?.release() }
     GPU.metallib = try NativeMLXMetalLibrary.resolve(executable: URL(fileURLWithPath:CommandLine.arguments[0]))
     _ = try MLXVideoDecoder(checkpoint:s.videoVAE)
     let geometry = s.geometry
@@ -82,7 +86,14 @@ import MLX
       if request.mode == .refine {
         let recipe = try request.h3Recipe(at:root)
         _ = try s.weights()
-        _ = try MLXSamplingRunner(configuration:s.config,maximumActivationBytes:s.transformerBudget)
+        _ = try MLXSamplingRunner(configuration:s.config,maximumActivationBytes:s.transformerBudget,
+          videoAttentionGroups:s.attentionGroups)
+        if let msr = s.msr {
+          let bytes = try MLXAVBlock.estimatedActivationBytes(configuration:s.config,perTokenVideo:true)
+          guard bytes <= s.transformerBudget else { throw BenchmarkError.invalid("MSR per-token modulation needs \(bytes) bytes, exceeding the transformer activation budget.") }
+          _ = try MLXVideoEncoder(checkpoint:s.videoVAE)
+          admission["msr"] = msr.receipt
+        }
         _ = try MLXAudioEncoder(checkpoint:s.component(request.audioVAE,"audioVAE"), maximumMelFrames:MLXAudioMelPlan.maximumMelFrames)
         try autoreleasepool {
           let encoder = try MLXTextEncoder(gemmaRoot:s.component(request.gemma,"gemma",directory:true),
@@ -93,7 +104,7 @@ import MLX
         admission["seed"] = recipe.config.seed
         admission["distillation_strength"] = 0.8
         admission["both_modalities_updated"] = true
-        admission["attention"] = "dense-mlx-sdpa"
+        admission["attention"] = s.attention
         try event("preflight",admission)
         if preflight { return }
         let pcm16 = scratch.appendingPathComponent("context-16k.wav")
@@ -101,7 +112,10 @@ import MLX
         let context = scratch.appendingPathComponent("conditioning.safetensors")
         try autoreleasepool { try conditioning(prompt:recipe.prompt, audio:pcm16, output:context, settings:s) }
         let refined = scratch.appendingPathComponent("refined.safetensors")
-        try autoreleasepool { try sample(video,context:context,seed:recipe.config.seed,output:refined,settings:s) }
+        let applied = try autoreleasepool {
+          try sample(video,context:context,seed:recipe.config.seed,output:refined,ffmpeg:mediaTool,settings:s)
+        }
+        if let applied { admission["msr"] = applied }
         video = refined
         try fm.removeItem(at:pcm16); try fm.removeItem(at:context)
       } else {

@@ -29,7 +29,17 @@ extension ProjectStorage {
     for i in project.clips.indices {
       for j in project.clips[i].versions.indices {
         if let source=project.clips[i].versions[j].jointLatentArtifact {
-          project.clips[i].versions[j].jointLatentArtifact=try collect(source)
+          let version = project.clips[i].versions[j]
+          let collected = try collect(source)
+          let target = media.appendingPathComponent(URL(fileURLWithPath: collected.manifest).deletingLastPathComponent().lastPathComponent)
+          // Older projects may retain the AV latent after the original PCM or recipe has been moved.
+          for name in ["audio.wav", "studio-recipe.json"] {
+            let input = version.h3BridgeSourceFile(name), output = target.appendingPathComponent(name)
+            if FileManager.default.isReadableFile(atPath: input.path), !FileManager.default.fileExists(atPath: output.path) {
+              try FileManager.default.copyItem(at: input, to: output)
+            }
+          }
+          project.clips[i].versions[j].jointLatentArtifact = collected
         }
       }
       if let source=project.clips[i].generationSelection?.h3Joint?.refinement?.source {
