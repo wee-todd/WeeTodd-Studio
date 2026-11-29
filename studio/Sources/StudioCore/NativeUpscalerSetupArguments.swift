@@ -1,17 +1,18 @@
 import Foundation
 
 public struct NativeUpscalerSetupArguments: Sendable {
-  public enum Action: String, Sendable { case list, download, convert, sharpTable = "sharp-table",prepareH3 = "prepare-h3" }
+  public enum Action: String, Sendable { case list, download, convert, sharpTable = "sharp-table",prepareH3 = "prepare-h3", inspectPlatoKey = "inspect-plato-key" }
   public let action: Action
   public let values: [String: String]
   public let sources: [String]
   public init(_ arguments: [String]) throws {
     guard let first = arguments.first, let action = Action(rawValue: first), arguments.count <= 64 else {
-      throw StudioError.invalid("Use models list, download, convert, sharp-table or prepare-h3.")
+      throw StudioError.invalid("Use models list, download, convert, sharp-table, prepare-h3 or inspect-plato-key.")
     }
     var values: [String: String] = [:], sources: [String] = [], i = 1
     let allowed: Set<String>
     switch action {
+    case .inspectPlatoKey: allowed = ["--source"]
     case .list: allowed = ["--catalog"]
     case .download: allowed = ["--catalog", "--package", "--model-library", "--reuse-root"]
     case .convert: allowed = ["--profile", "--source", "--model-library"]
@@ -34,6 +35,7 @@ public struct NativeUpscalerSetupArguments: Sendable {
     }
     let required: [String]
     switch action {
+    case .inspectPlatoKey: required = ["--source"]
     case .list: required = []
     case .download: required = ["--package", "--model-library"]
     case .convert: required = ["--profile", "--source", "--model-library"]

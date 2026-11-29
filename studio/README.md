@@ -667,6 +667,12 @@ editing destination; if that destination changed during inspection, the import r
 library and the newer draft is preserved. Native and Draw Things retain their own file formats,
 capability limits and execution adapters. Browsing does not download, convert or generate.
 
+In **Advanced setup**, choose **Inspect Plato’s Key…** and select a local safetensors file.
+Studio verifies its SHA-256 against the published H3 and MOSS key catalogs and shows the donor,
+target, variant and pinned source. This release supports inspection only. Use
+`WeeToddCLI models inspect-plato-key --source FILE` for the same result as JSON.
+The [native text encoding and calibration roadmap](https://github.com/wee-todd/WeeTodd-Studio/issues/3) tracks generation support.
+
 Image generators, timeline clips, continuous LTX scenes, Ripple, source-movie upscaling,
 standalone restoration and finishing have a **Preset** menu. Choose a supplied recipe or a
 saved preset, then use its values or adjust the working controls. Presets can be chosen before

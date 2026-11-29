@@ -1,7 +1,6 @@
 import AppKit
 import StudioCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Links installed files in place. Browsing never downloads or starts generation.
 struct GenerationLibraryView: View {
@@ -18,6 +17,7 @@ struct GenerationLibraryView: View {
   @State private var message: String?
   @State private var busy = false
   @State private var advancedOpen = false
+  @State private var inspectedKey: PlatoKeyInspection?
   private var context: GenerationLibraryContext? { target.flatMap { try? store.generationLibraryContext(for: $0, stageIndex: stageIndex) } }
   private var current: GenerationModelEntry? { target.flatMap { store.currentGenerationLibraryModel(for: $0, stageIndex: stageIndex) }
     ?? store.generationLibrary.modelEntries.first { $0.id == modelID } }
@@ -131,14 +131,42 @@ struct GenerationLibraryView: View {
         Text("Files stay in place").font(.caption).foregroundStyle(.secondary)
       }.disabled(busy)
       DisclosureGroup("Advanced setup") {
+        Button("Inspect Plato’s Key…") { inspectPlatoKey() }.disabled(busy)
         HStack { Button("Studio model setup…") { advancedOpen = true }; Text("Component links, downloads and native conversions").font(.caption).foregroundStyle(.secondary) }
       }
       if !store.generationLibraryRootDirectory.isEmpty { Text("Library: " + store.generationLibraryRootDirectory).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled) }
       if let message = message ?? store.generationLibraryError { Text(message).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
     }.padding(22).frame(minWidth: 820, idealWidth: 940, minHeight: 520, idealHeight: 650).background(Theme.background)
       .task { await store.refreshGenerationLibrary(); if modelID == nil { modelID = current?.id } }
+      .sheet(item: $inspectedKey) { key in
+        VStack(alignment: .leading, spacing: 12) {
+          Text("Plato’s Key").font(.title2.bold())
+          LabeledContent("Donor encoder", value: key.donor)
+          LabeledContent("Target encoder", value: key.target)
+          LabeledContent("Variant", value: key.variant)
+          Text("SHA-256 matches the published file. Generation support is pending qualification.")
+            .font(.callout)
+          Text(key.sha256).font(.caption.monospaced()).textSelection(.enabled)
+          Link(key.publishedPath, destination: key.source)
+          Button("Done") { inspectedKey = nil }.keyboardShortcut(.defaultAction)
+        }.padding(24).frame(minWidth: 450)
+      }
       .sheet(isPresented: $advancedOpen) { RuntimeView(onClose: { advancedOpen = false }).environmentObject(store) }
   }
+  private func inspectPlatoKey() {
+    let panel = NSOpenPanel()
+    panel.prompt = "Inspect"
+    if !store.generationLibraryRootDirectory.isEmpty {
+      panel.directoryURL = URL(fileURLWithPath: store.generationLibraryRootDirectory)
+    }
+    guard panel.runModal() == .OK, let file = panel.url else { return }
+    perform {
+      inspectedKey = try await Task.detached(priority: .userInitiated) {
+        try PlatoKeyInspection.inspect(file)
+      }.value
+    }
+  }
+
   private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
     busy = true; message = nil
     Task { @MainActor in

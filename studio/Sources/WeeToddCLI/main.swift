@@ -3,8 +3,12 @@ import Foundation
 import StudioCore
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments.first == "models",arguments.dropFirst().contains(where:{["help","--help","-h"].contains($0)}) {
+// A value following --source (including "help" or "-h") can be a local filename.
+if arguments.first == "models", arguments.enumerated().dropFirst().contains(where: { index, value in
+  value == "--help" || (["help", "-h"].contains(value) && !arguments[index - 1].hasPrefix("--"))
+}) {
   print("""
+  WeeToddCLI models inspect-plato-key --source FILE
   WeeToddCLI models list [--catalog FILE]
   WeeToddCLI models download --package ID --model-library DIR [--catalog FILE] [--reuse-root DIR]
   WeeToddCLI models convert --profile tiny|wan|prompt --source FILE --model-library DIR
@@ -40,6 +44,8 @@ if arguments.first == "models" {
         try await BackgroundCredential.read { try ModelDownloadToken.resolveExisting(environment:ProcessInfo.processInfo.environment) }
       }
       switch options.action {
+      case .inspectPlatoKey:
+        try printJSON(PlatoKeyInspection.inspect(URL(fileURLWithPath: options.values["--source"]!)))
       case .list:
         guard let catalog else { throw StudioError.invalid("Pass --catalog for a command-line build outside the packaged app.") }
         try printJSON(NativeModelDownloads.catalog(at: catalog).filter { ["h3-regenerate", "h3-fast-vae", "h3-encoder-source", "h3-ref2va-source", "flashvsr-native"].contains($0.kind) })
@@ -137,6 +143,7 @@ if arguments.isEmpty || arguments.contains("--help") {
     WeeTodd Studio headless movie and clip renderer
 
     WeeToddCLI upscale --request Upscale.json --output-directory Upscaled [--preflight-only] [--resume]
+    WeeToddCLI models inspect-plato-key --source FILE
     WeeToddCLI models list [--catalog FILE]
     WeeToddCLI models download --package ID --model-library DIR [--catalog FILE] [--reuse-root DIR]
     WeeToddCLI models convert --profile tiny|wan|prompt --source FILE --model-library DIR
