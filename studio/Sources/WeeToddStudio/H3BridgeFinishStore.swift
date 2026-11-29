@@ -4,7 +4,7 @@ import StudioCore
 @MainActor extension StudioStore {
   func runH3BridgeFinish(clip: Clip, plan: H3BridgeFinishPlan, overrides: H3BridgeModels) {
     guard !operationBusy, clip.engine == .h3, plan.source.sceneMembers == nil,
-      let artifact = plan.source.jointLatentArtifact, let canvas = plan.scale.canvas(artifact),
+      let artifact = plan.source.jointLatentArtifact, let canvas = plan.deliveryCanvas,
       project.clips.first(where: { $0.id == clip.id }) == clip,
       clip.versions.contains(plan.source) else { return }
     let session = documentSessionID, projectID = project.id

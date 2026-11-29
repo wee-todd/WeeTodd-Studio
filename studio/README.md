@@ -377,6 +377,14 @@ latent. It keeps the selected canvas. When both options are on, CQ runs first an
 processes that result. Both options start off. The version label records which finishes ran, and
 its receipt identifies the worker request for the published movie.
 
+For a **768p CQ-only finish**, choose **Three-step refinement**, a canvas with a 768-pixel
+short edge, and **Apply CQ Enhancer V2 during refinement**. Leave Refine Details off.
+Under **Upscale finished video**, select **Off**, **RelayVSR 2×** or **RelayVSR 4×**.
+Choosing an upscale sets CQ strength to **0.5**. On a 1344 × 768 finish, the choices deliver
+2688 × 1536 and 5376 × 3072. Each scale uses its own installed checkpoints and runs directly
+on the lossless CQ frames with four steps, seed 42 and the original dialogue. The saved
+version records the delivery scale and links its receipt. The job also keeps the 768p movie.
+
 The canvas picker offers source size and admitted learned H3 upscale sizes. **Model files** shows
 the installed paths and lets you link individual components. The finished movie keeps the H3
 frame count, 24 FPS cadence and original dialogue. Select the new version to use it in the cut.

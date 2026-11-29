@@ -1009,7 +1009,8 @@ a quick decode, **Three-step refinement** for more detail, or **MSR refinement**
 speaker’s appearance with one image. RelayVSR can prepare that image at 2× before MSR encoding.
 CQ Enhancer V2 can add frame-aligned video guidance during refinement. Lightricks Refine
 Details can run afterward on the saved video latent. Both are optional and keep the H3
-soundtrack. [Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
+soundtrack. A 768p CQ-only finish at strength 0.5 also offers native RelayVSR 2× or 4× movie delivery.
+[Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
 · [Native commands and benchmark](benchmarks/h3_ltx_bridge/README.md)
 
 <details>

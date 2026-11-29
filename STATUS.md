@@ -1,5 +1,14 @@
 # WeeTodd Studio implementation status
 
+## November 29 optional RelayVSR delivery for 768p CQ dialogue
+
+The saved H3 finish sheet offers native RelayVSR 2× and 4× after the 768p CQ-only
+three-step finish. Delivery defaults to **Off**. Selecting either scale uses CQ at 0.5,
+preflights the selected checkpoints and target dimensions, and feeds the completed lossless
+CQ frames and dialogue to the movie upscaler. The version and asset describe the delivered
+raster. The delivery receipt records its CQ parent, scale, settings and verified audio digest.
+[Saved-take instructions](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
+
 ## November 29 optional detail LoRAs for H3 dialogue
 
 The saved-take LTX sheet offers two independent detail controls. CQ Enhancer V2 conditions

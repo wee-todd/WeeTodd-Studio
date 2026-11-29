@@ -1,3 +1,4 @@
+import InferenceContracts
 import StudioCore
 import SwiftUI
 
@@ -29,13 +30,27 @@ private struct H3BridgeFinishView: View {
   @State private var strength = 1.0
   @State private var useCQ = false
   @State private var cqStrength = 0.5
+  @State private var relayScale: NativeRelayVSRScale?
   @State private var refineDetails = false
   @State private var discovered = H3BridgeModels()
   @State private var overrides = H3BridgeModels()
   @State private var ready = false
 
-  private var enhancements: H3BridgeFinishEnhancements {
+  private var baseEnhancements: H3BridgeFinishEnhancements {
     .init(cqStrength: mode != .draft && useCQ ? cqStrength : nil, refineDetails: refineDetails)
+  }
+  private var relayCanvas: (width: Int, height: Int)? {
+    guard let artifact = source.jointLatentArtifact, let canvas = scale.canvas(artifact),
+      baseEnhancements.offersRelayDelivery(for: mode, canvas: canvas) else { return nil }
+    return canvas
+  }
+  private var enhancements: H3BridgeFinishEnhancements {
+    var result = baseEnhancements
+    if relayCanvas != nil, let relayScale {
+      result.cqStrength = 0.5
+      result.relayDelivery = relayScale
+    }
+    return result
   }
   private var fields: [H3BridgeComponent] {
     H3BridgeComponent.required(for: mode, upscale: scale != .source, enhancements: enhancements)
@@ -84,6 +99,7 @@ private struct H3BridgeFinishView: View {
           HStack {
             Text("CQ strength")
             Slider(value: $cqStrength, in: 0.05...3, step: 0.05)
+              .disabled(enhancements.relayDelivery != nil)
             Text(cqStrength, format: .number.precision(.fractionLength(2)))
           }
         }
@@ -92,6 +108,16 @@ private struct H3BridgeFinishView: View {
       if refineDetails {
         Text("Use the distilled LTX model at the selected canvas and keep the H3 dialogue.")
           .font(.callout).foregroundStyle(.secondary)
+      }
+      if let canvas = relayCanvas {
+        Picker("Upscale finished video", selection: $relayScale) {
+          Text("Off").tag(nil as NativeRelayVSRScale?)
+          ForEach(NativeRelayVSRScale.allCases, id: \.self) { factor in
+            Text("RelayVSR \(factor.label) · \(canvas.width * factor.rawValue) × \(canvas.height * factor.rawValue)")
+              .tag(Optional(factor))
+          }
+        }
+        if let relayScale { RelayVSRModelFolderControl(scale: relayScale) }
       }
       DisclosureGroup("Model files") {
         ScrollView {
@@ -118,6 +144,8 @@ private struct H3BridgeFinishView: View {
           .disabled(!ready || store.operationBusy || fields.contains(where: { path($0).isEmpty }) || (mode == .msr && !useFirstFrame && image.isEmpty))
       }
     }.padding(22).frame(width: 540)
+      .onChange(of: relayCanvas != nil) { _, available in if !available { relayScale = nil } }
+      .onChange(of: relayScale) { _, selection in if selection != nil { cqStrength = 0.5 } }
       .task {
         let profiles = URL(fileURLWithPath: store.runtime.profilesDirectory), learned = store.h3TwoStageModels.learnedUpscalerPath
         let library = store.nativeUpscalerModelLibrary, saved = store.dataDirectory.appendingPathComponent("h3-bridge-models.json")

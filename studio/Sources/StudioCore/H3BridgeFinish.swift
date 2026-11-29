@@ -16,17 +16,24 @@ public enum H3BridgeFinishMode: String, Codable, CaseIterable {
 public struct H3BridgeFinishEnhancements: Codable, Equatable {
   public var cqStrength: Double?
   public var refineDetails: Bool
+  public var relayDelivery: NativeRelayVSRScale?
 
-  public init(cqStrength: Double? = nil, refineDetails: Bool = false) {
+  public init(cqStrength: Double? = nil, refineDetails: Bool = false, relayDelivery: NativeRelayVSRScale? = nil) {
     self.cqStrength = cqStrength
     self.refineDetails = refineDetails
+    self.relayDelivery = relayDelivery
   }
 
   public func label(for mode: H3BridgeFinishMode) -> String {
     var stages = [mode.label]
     if let cqStrength { stages.append("CQ Enhancer V2 (\(cqStrength.formatted()))") }
     if refineDetails { stages.append("Refine Details") }
+    if let relayDelivery { stages.append("RelayVSR " + relayDelivery.label) }
     return stages.joined(separator: " + ")
+  }
+
+  public func offersRelayDelivery(for mode: H3BridgeFinishMode, canvas: (width: Int, height: Int)) -> Bool {
+    mode == .refinement && cqStrength != nil && !refineDetails && min(canvas.width, canvas.height) == 768
   }
 
   func validate(for mode: H3BridgeFinishMode) throws {
@@ -190,6 +197,12 @@ public struct H3BridgeFinishPlan {
     self.enhancements = enhancements
   }
 
+  public var deliveryCanvas: (width: Int, height: Int)? {
+    guard let artifact = source.jointLatentArtifact, let canvas = scale.canvas(artifact) else { return nil }
+    let factor = enhancements.relayDelivery?.rawValue ?? 1
+    return (canvas.width * factor, canvas.height * factor)
+  }
+
   public func version(movie: URL, duration: Double) -> RenderVersion {
     var version = RenderVersion(path: movie.path, seed: source.seed, prompt: source.prompt,
       recipePath: movie.deletingLastPathComponent().appendingPathComponent("receipt.json").path,
@@ -240,6 +253,12 @@ public struct H3BridgeFinishPlan {
       throw StudioError.invalid("Missing executable \(executable.lastPathComponent). Check the Studio installation and FFmpeg settings.")
     }
     try enhancements.validate(for: mode)
+    let delivery = try enhancements.relayDelivery.map { deliveryScale in
+      guard enhancements.offersRelayDelivery(for: mode, canvas: canvas), enhancements.cqStrength == 0.5 else {
+        throw StudioError.invalid("RelayVSR delivery requires a 768p CQ-only three-step finish at strength 0.5.")
+      }
+      return try H3BridgeRelayDelivery(scale: deliveryScale, worker: relayWorker, models: relayModels)
+    }
     for field in H3BridgeComponent.required(for: mode, upscale: scale != .source, enhancements: enhancements) {
       let path = models[field]; var isDirectory: ObjCBool = false
       guard path.hasPrefix("/"), fm.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue == field.directory, fm.isReadableFile(atPath: path) else {
@@ -268,7 +287,7 @@ public struct H3BridgeFinishPlan {
     try artifact.verify(); try cancellation.check()
     try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
     try fm.createDirectory(at: directory, withIntermediateDirectories: false)
-    func run(_ binary: URL, _ args: [String], _ stage: String, _ label: String) throws {
+    @discardableResult func run(_ binary: URL, _ args: [String], _ stage: String, _ label: String) throws -> Data {
       progress(label)
       let result = try ExternalEngineProcess.run(executable: binary, arguments: args, directory: directory,
         log: directory.appendingPathComponent(stage + ".log"), cancellation: cancellation, maximumOutput: 65536, captureOutput: false)
@@ -276,7 +295,9 @@ public struct H3BridgeFinishPlan {
         let detail = String(decoding: result.output.suffix(2000), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         throw StudioError.invalid("\(label) failed. \(detail)\nLog: \(directory.appendingPathComponent(stage + ".log").path)")
       }
+      return result.output
     }
+    try delivery?.preflight(canvas: canvas, directory: directory, ffmpeg: ffmpeg, run: run)
     // Keep small conditioning inputs with this job. Every worker reads the same immutable snapshot.
     let pcm = source.h3BridgeSourceFile("audio.wav")
     guard fm.isReadableFile(atPath: pcm.path) else { throw StudioError.invalid("The original H3 audio.wav is missing from this saved take.") }
@@ -335,6 +356,11 @@ public struct H3BridgeFinishPlan {
       rendered: output.appendingPathComponent("presentation.wav"), frames: artifact.generatedFrames)
     let movie = output.appendingPathComponent("render.mp4")
     guard fm.isReadableFile(atPath: movie.path) else { throw StudioError.invalid("Missing finished movie at \(movie.path).") }
+    if let delivery {
+      try cancellation.check()
+      return try delivery.upscale(finish: output, directory: directory, ffmpeg: ffmpeg,
+        canvas: canvas, frames: artifact.generatedFrames, run: run)
+    }
     return movie
   }
 

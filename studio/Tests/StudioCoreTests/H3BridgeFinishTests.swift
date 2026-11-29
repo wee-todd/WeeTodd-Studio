@@ -23,15 +23,15 @@ final class H3BridgeFinishTests: XCTestCase {
     try file.write(from: data)
   }
 
-  private func savedTake(_ root: URL) throws -> RenderVersion {
+  private func savedTake(_ root: URL, width: Int = 32, height: Int = 32) throws -> RenderVersion {
     let fm = FileManager.default, joint = root.appendingPathComponent("joint-latents")
     try fm.createDirectory(at: joint, withIntermediateDirectories: false)
     let frames = 73, audioFloats = 2 * Int((Double(frames) / 24 * 40).rounded(.toNearestOrEven)) * 32
-    let video = 22 * 96, bytes = Data(count: (audioFloats + video) * 4)
+    let video = 22 * (width / 32) * (height / 32) * 96, bytes = Data(count: (audioFloats + video) * 4)
     let hash = NativeHeadlessJob.hash(bytes)
     try bytes.write(to: joint.appendingPathComponent("joint-latents.f32"))
-    let metadata: [String: Any] = ["format": "weetodd-h3-swift-joint-latents-v1", "task": "t2va", "width": 32,
-      "height": 32, "generatedFrames": frames, "componentIdentity": String(repeating: "b", count: 64),
+    let metadata: [String: Any] = ["format": "weetodd-h3-swift-joint-latents-v1", "task": "t2va", "width": width,
+      "height": height, "generatedFrames": frames, "componentIdentity": String(repeating: "b", count: 64),
       "videoFloats": video, "audioFloats": audioFloats, "payloadBytes": bytes.count, "payloadSHA256": hash]
     let manifest = joint.appendingPathComponent("manifest.json"), json = try JSONSerialization.data(withJSONObject: metadata)
     try json.write(to: manifest)
@@ -75,7 +75,7 @@ final class H3BridgeFinishTests: XCTestCase {
     mkdir "$stage"
     cp source.wav "$stage/presentation.wav"
     printf '%s' "$mode" > "$stage/render.mp4"
-    if [ "$mode" = refine ]; then touch "$stage/refined.safetensors"; fi
+    if [ "$mode" = refine ]; then touch "$stage/refined.safetensors" "$stage/visible.mkv"; fi
     { printf '{"mode":"%s","request":' "$mode"; cat "$1"; printf '}'; } > "$stage/receipt.json"
     """#)
   }
@@ -255,6 +255,111 @@ final class H3BridgeFinishTests: XCTestCase {
     let reopened = try JSONDecoder().decode(RenderVersion.self, from: JSONEncoder().encode(older))
     XCTAssertNil(reopened.bridgeFinishEnhancements)
     XCTAssertEqual(reopened.bridgeFinishLabel, "Three-step refinement")
+  }
+
+  func testCQRelayDeliveryUsesLosslessFramesAndPublishesSelectedScale() throws {
+    let root = try temporary(), take = try savedTake(root, width: 1344, height: 768), models = try modelFiles(root)
+    let fm = FileManager.default, relay = root.appendingPathComponent("relay")
+    let media = root.appendingPathComponent("ffmpeg"), convert = root.appendingPathComponent("convert")
+    let finish = root.appendingPathComponent("finisher")
+    try script(convert, #"touch "${13}""#)
+    try finishWorker(finish)
+    try script(media, #"""
+    for last do :; done
+    case "$last" in
+      */cq-source.mov)
+        case "$*" in *finish/visible.mkv*finish/render.mp4*rawvideo*BGRA*passthrough*copy*) ;; *) exit 5;; esac
+        test -f finish/visible.mkv && test -f finish/render.mp4
+        touch "$last" ;;
+      */relay-canvas.mov) touch "$last" ;;
+      -) printf 'SHA256=%064d\n' 1 ;;
+      *) exit 4 ;;
+    esac
+    """#)
+    try script(relay, #"""
+    test "$1" = --studio && test -f "$2"
+    test "$4" = --models && test "$6" = --scale
+    test "$8" = --steps && test "$9" = 4 && test "${10}" = --interval && test "${11}" = 15
+    test "${12}" = --detail && test "${13}" = 1 && test "${14}" = --seed && test "${15}" = 42
+    if [ "${16:-}" = --preflight ]; then
+      test ! -e converted.safetensors
+      printf '{"status":"ok","result":{"preflight":true,"admission":{"scale":%s,"outputWidth":%d,"outputHeight":%d}}}\n' "$7" "$((1344*$7))" "$((768*$7))"
+    else
+      test -f finish/receipt.json && test -f converted.safetensors
+      touch "$3"
+      printf '{"status":"ok","result":{"video":"%s","metadata":{"scale":%s,"frames":73},"usable_source_in":0,"usable_duration":3.041666667}}\n' "$3" "$7"
+    fi
+    """#)
+    for factor in NativeRelayVSRScale.allCases {
+      let pair = root.appendingPathComponent("x\(factor.rawValue)")
+      try fm.createDirectory(at: pair, withIntermediateDirectories: false)
+      for name in factor.checkpointNames { try Data([1]).write(to: pair.appendingPathComponent(name)) }
+      let job = root.appendingPathComponent("job-\(factor.rawValue)")
+      let options = H3BridgeFinishEnhancements(cqStrength: 0.5, relayDelivery: factor)
+      let plan = H3BridgeFinishPlan(mode: .refinement, scale: .source, source: take, models: models, enhancements: options)
+      let movie = try plan.run(directory: job, worker: convert, finisher: finish, ffmpeg: media, relayWorker: relay,
+        relayModels: root, cancellation: .init(), progress: { _ in })
+      XCTAssertEqual(movie, job.appendingPathComponent("relay-\(factor.rawValue)x/render.mov"))
+      XCTAssertEqual(plan.deliveryCanvas?.width, 1344 * factor.rawValue)
+      XCTAssertEqual(plan.deliveryCanvas?.height, 768 * factor.rawValue)
+      let version = try JSONDecoder().decode(RenderVersion.self, from: JSONEncoder().encode(plan.version(movie: movie, duration: 73.0 / 24)))
+      XCTAssertEqual(version.bridgeFinishEnhancements, options)
+      XCTAssertTrue(try XCTUnwrap(version.bridgeFinishLabel).contains("RelayVSR " + factor.label))
+      let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: version.recipePath))) as? [String: Any])
+      XCTAssertEqual(receipt["scale"] as? Int, factor.rawValue)
+      let cqFinish = try XCTUnwrap(receipt["cqFinish"] as? [String: Any])
+      let request = try XCTUnwrap(cqFinish["request"] as? [String: Any])
+      XCTAssertEqual((request["cq"] as? [String: Any])?["strength"] as? Double, 0.5)
+      XCTAssertNil(request["msr"])
+      XCTAssertFalse(fm.fileExists(atPath: movie.deletingLastPathComponent().appendingPathComponent("cq-source.mov").path))
+    }
+  }
+
+  func testRelayEligibilityAndOlderCQVersions() throws {
+    let root = try temporary(), take = try savedTake(root, width: 1344, height: 768)
+    let old = try JSONDecoder().decode(H3BridgeFinishEnhancements.self,
+      from: Data(#"{"cqStrength":0.5,"refineDetails":false}"#.utf8))
+    XCTAssertNil(old.relayDelivery)
+    XCTAssertEqual(old.label(for: .refinement), "Three-step refinement + CQ Enhancer V2 (0.5)")
+    XCTAssertTrue(old.offersRelayDelivery(for: .refinement, canvas: (768, 1344)))
+    let invalid: [(H3BridgeFinishMode, H3BridgeScale, Double?, Bool)] = [
+      (.draft, .source, nil, false), (.msr, .source, 0.5, false), (.refinement, .source, nil, false),
+      (.refinement, .source, 1.0, false), (.refinement, .source, 0.5, true)]
+    let identity = URL(fileURLWithPath: "/usr/bin/true")
+    for (mode, scale, strength, detail) in invalid {
+      let plan = H3BridgeFinishPlan(mode: mode, scale: scale, source: take, models: .init(),
+        enhancements: .init(cqStrength: strength, refineDetails: detail, relayDelivery: .x2))
+      let job = root.appendingPathComponent("invalid")
+      XCTAssertThrowsError(try plan.run(directory: job, worker: identity, finisher: identity, ffmpeg: identity,
+        cancellation: .init(), progress: { _ in })) { XCTAssertTrue($0.localizedDescription.contains("768p CQ-only")) }
+      XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
+    }
+    XCTAssertFalse(old.offersRelayDelivery(for: .refinement, canvas: (896, 512)))
+  }
+
+  func testRelayRejectsChangedAudioBeforeIssuingDeliveryReceipt() throws {
+    let root = try temporary(), fm = FileManager.default
+    for name in NativeRelayVSRScale.x2.checkpointNames { try Data([1]).write(to: root.appendingPathComponent(name)) }
+    let executable = URL(fileURLWithPath: "/usr/bin/true")
+    let delivery = try H3BridgeRelayDelivery(scale: .x2, worker: executable, models: root)
+    let finish = root.appendingPathComponent("finish")
+    try fm.createDirectory(at: finish, withIntermediateDirectories: false)
+    try Data("CQ".utf8).write(to: finish.appendingPathComponent("render.mp4"))
+    let run: H3BridgeRelayDelivery.Run = { _, args, stage, _ in
+      if stage == "relay-upscale" {
+        try Data([1]).write(to: URL(fileURLWithPath: args[2]))
+        return try JSONSerialization.data(withJSONObject: ["status": "ok", "result": [
+          "video": args[2], "metadata": ["scale": 2, "frames": 124], "usable_source_in": 0, "usable_duration": 124.0 / 24]])
+      }
+      let digit = stage == "relay-audio" ? "b" : "a"
+      return Data(("SHA256=" + String(repeating: digit, count: 64)).utf8)
+    }
+    XCTAssertThrowsError(try delivery.upscale(finish: finish, directory: root, ffmpeg: executable,
+      canvas: (1344, 768), frames: 124, run: run)) {
+      XCTAssertTrue($0.localizedDescription.contains("changed the CQ dialogue"))
+    }
+    XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("relay-2x/receipt.json").path))
+    XCTAssertEqual(try Data(contentsOf: finish.appendingPathComponent("render.mp4")), Data("CQ".utf8))
   }
 
   func testCollectedTakeRetainsOriginalRecipeAndPCM() throws {
