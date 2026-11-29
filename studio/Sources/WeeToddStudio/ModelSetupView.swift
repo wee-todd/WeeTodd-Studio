@@ -223,6 +223,23 @@ struct ModelSetupView: View {
       ForEach(preset.components) { component in
         componentRow(component)
       }
+      if preset.id == "swift-h3-plato-text" {
+        HStack {
+          VStack(alignment: .leading) {
+            Text("Target tokenizer for trained keys").font(.subheadline.weight(.medium))
+            Text(state.platoTargetTokenizer ?? "Use " + H3PlatoEncoderLinks.targetTokenizerFilename + " beside the key")
+              .font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+          }
+          Spacer()
+          if state.platoTargetTokenizer != nil { Button("Clear") { state.platoTargetTokenizer = nil; state.resultPath = "" } }
+          Button("Choose…") {
+            let panel = NSOpenPanel(); panel.title = "Original H3 target tokenizer"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            state.platoTargetTokenizer = url.path
+            state.resultPath = ""
+          }
+        }
+      }
     }.disabled(bridge.busy || state.downloading || state.convertingTransformer || state.preparingRecipe)
   }
 

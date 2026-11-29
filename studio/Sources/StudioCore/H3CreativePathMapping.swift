@@ -5,6 +5,7 @@ extension GenerationSelection {
       if !links.donorDirectory.isEmpty { links.donorDirectory = transform(links.donorDirectory) }
       if !links.keyPath.isEmpty { links.keyPath = transform(links.keyPath) }
       if !links.sinkPath.isEmpty { links.sinkPath = transform(links.sinkPath) }
+      if let target = links.targetTokenizerPath { links.targetTokenizerPath = transform(target) }
       h3PlatoEncoder = links
     }
     if let source=h3MotionFidelity?.sourceVideo {h3MotionFidelity?.sourceVideo=transform(source)}

@@ -191,8 +191,10 @@ public enum H3T2VARunner {
         throw H3CheckpointError.invalid("The projected H3 text encoder does not support latent refinement.")
       }
       try H3PlatoKeyEncoder.validate(donor: selection.donorDirectory, key: selection.keyURL,
-        tokenizer: request.tokenizer, sink: selection.sinkURL)
-      let ids = try H3PlatoKeyEncoder.tokenIDs(prompt: request.prompt, tokenizer: request.tokenizer)
+        tokenizer: request.tokenizer, sink: selection.sinkURL,
+        targetTokenizer: selection.targetTokenizerURL, variant: selection.variant)
+      let ids = try H3PlatoKeyEncoder.tokenIDs(prompt: request.prompt, tokenizer: request.tokenizer,
+        targetTokenizer: selection.targetTokenizerURL, variant: selection.variant)
       textTags = [Int32](repeating: 1, count: ids.count)
     } else {
       let tokenizer = try H3QwenTokenizer(url: request.tokenizer)
@@ -299,7 +301,8 @@ public enum H3T2VARunner {
       let conditioned: H3QwenTextEncoder.Output
       if let selection = request.platoTextEncoder {
         conditioned = try H3PlatoKeyEncoder.encode(prompt: request.prompt, donor: selection.donorDirectory,
-          key: selection.keyURL, tokenizer: request.tokenizer, sink: selection.sinkURL) {
+          key: selection.keyURL, tokenizer: request.tokenizer, sink: selection.sinkURL,
+          targetTokenizer: selection.targetTokenizerURL, variant: selection.variant) {
           progress("text", $0, $1)
         }
       } else {

@@ -341,7 +341,10 @@ public enum NativeH3Preparation {
       "shiftExplanation": "Swift H3 does not expose a Shift override."],
       "presets": [["id": "custom", "name": "Custom", "description": "Use the admitted profile settings."]]]
     if let links = try? H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"]) {
-      result["h3PlatoEncoder"] = ["donorDirectory": links.donorDirectory, "keyPath": links.keyPath, "sinkPath": links.sinkPath]
+      var encoder = ["donorDirectory": links.donorDirectory, "keyPath": links.keyPath, "sinkPath": links.sinkPath]
+      if links.variant != .ridge { encoder["keySHA256"] = links.keySHA256 }
+      encoder["targetTokenizerPath"] = links.targetTokenizerPath
+      result["h3PlatoEncoder"] = encoder
     }
     return result
   }

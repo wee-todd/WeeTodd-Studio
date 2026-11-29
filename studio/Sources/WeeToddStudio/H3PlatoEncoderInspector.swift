@@ -1,4 +1,5 @@
 import AppKit
+import InferenceContracts
 import StudioCore
 import SwiftUI
 
@@ -9,20 +10,29 @@ struct H3PlatoEncoderInspector: View {
   let canSelect: Bool
   @AppStorage("weetodd.h3PlatoDonor") private var rememberedDonor = ""
   @AppStorage("weetodd.h3PlatoKey") private var rememberedKey = ""
+  @AppStorage("weetodd.h3PlatoKeySHA256") private var rememberedKeySHA256 = ""
   @AppStorage("weetodd.h3PlatoSink") private var rememberedSink = ""
+  @AppStorage("weetodd.h3PlatoTargetTokenizer") private var rememberedTarget = ""
+  @State private var checkingKey = false
 
   private var selected: H3PlatoEncoderLinks? { clip.generationSelection?.h3PlatoEncoder ?? profileLinks }
 
-  private func defaults() -> H3PlatoEncoderLinks {
-    func installed(_ relative: String) -> String {
-      guard !store.generationLibraryRootDirectory.isEmpty else { return "" }
-      let url = URL(fileURLWithPath: store.generationLibraryRootDirectory).appendingPathComponent(relative)
-      return FileManager.default.fileExists(atPath: url.path) ? url.path : ""
+  private func selectProjectedEncoder() {
+    if let profileLinks { set(profileLinks); return }
+    let remembered = H3PlatoEncoderLinks(donorDirectory: rememberedDonor, keyPath: rememberedKey, sinkPath: rememberedSink,
+      keySHA256: rememberedKey.isEmpty || rememberedKeySHA256.isEmpty ? nil : rememberedKeySHA256,
+      targetTokenizerPath: rememberedKey.isEmpty || rememberedTarget.isEmpty ? nil : rememberedTarget)
+    let root = store.generationLibraryRootDirectory
+    let session = store.documentSessionID, initial = store.selectedClip
+    checkingKey = true
+    Task {
+      defer { checkingKey = false }
+      let links = await Task.detached(priority: .userInitiated) {
+        H3PlatoEncoderLinks.initialSelection(library: root.isEmpty ? nil : URL(fileURLWithPath: root), remembered: remembered)
+      }.value
+      guard store.documentSessionID == session, store.selectedClip == initial else { return }
+      set(links)
     }
-    let folder = "WeeTodd/PlatoKeys/H3/"
-    return .init(donorDirectory: rememberedDonor.isEmpty ? installed("WeeTodd/assistant-qualification/Qwen3.5-4B-MLX-4bit") : rememberedDonor,
-      keyPath: rememberedKey.isEmpty ? installed(folder + H3PlatoEncoderLinks.keyFilename) : rememberedKey,
-      sinkPath: rememberedSink.isEmpty ? installed(folder + H3PlatoEncoderLinks.sinkFilename) : rememberedSink)
   }
 
   private func set(_ links: H3PlatoEncoderLinks?) {
@@ -34,57 +44,108 @@ struct H3PlatoEncoderInspector: View {
     }
   }
 
-  private func link(_ title: String, _ property: WritableKeyPath<H3PlatoEncoderLinks, String>, directory: Bool = false) -> some View {
-    let value = selected?[keyPath: property] ?? ""
-    return HStack {
+  private func browse(_ title: String, current: String, directory: Bool = false) -> URL? {
+    let panel = NSOpenPanel()
+    panel.title = title
+    panel.canChooseDirectories = directory
+    panel.canChooseFiles = !directory
+    panel.allowsMultipleSelection = false
+    if !current.isEmpty { panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent() }
+    guard panel.runModal() == .OK else { return nil }
+    return panel.url
+  }
+
+  private func rememberAndApply(_ links: H3PlatoEncoderLinks) {
+    rememberedDonor = links.donorDirectory
+    rememberedKey = links.keyPath
+    rememberedKeySHA256 = links.keySHA256
+    rememberedSink = links.sinkPath
+    rememberedTarget = links.targetTokenizerPath ?? ""
+    set(links)
+  }
+
+  private func chooseKey(_ links: H3PlatoEncoderLinks, variant: H3PlatoKeySelection.Variant? = nil) {
+    var candidate: URL?
+    if let variant {
+      var folders: [URL] = []
+      if !links.keyPath.isEmpty { folders.append(URL(fileURLWithPath: links.keyPath).deletingLastPathComponent()) }
+      if !store.generationLibraryRootDirectory.isEmpty {
+        folders.append(URL(fileURLWithPath: store.generationLibraryRootDirectory).appendingPathComponent("WeeTodd/PlatoKeys/H3"))
+      }
+      candidate = folders.map { $0.appendingPathComponent(variant.filename) }.first { FileManager.default.isReadableFile(atPath: $0.path) }
+    }
+    guard let url = candidate ?? browse("H3 projection key", current: links.keyPath) else { return }
+    let session = store.documentSessionID, initial = store.selectedClip
+    checkingKey = true
+    Task {
+      defer { checkingKey = false }
+      do {
+        var updated = try await Task.detached(priority: .userInitiated) { try links.selectingKey(url) }.value
+        guard store.documentSessionID == session, store.selectedClip == initial else { return }
+        guard variant == nil || updated.variant == variant else {
+          throw StudioError.invalid("Choose the published " + H3PlatoEncoderLinks.label(for: variant) + " file.")
+        }
+        let sibling = url.deletingLastPathComponent().appendingPathComponent(H3PlatoEncoderLinks.sinkFilename)
+        if FileManager.default.isReadableFile(atPath: sibling.path) { updated.sinkPath = sibling.path }
+        rememberAndApply(updated)
+      } catch {
+        if store.documentSessionID == session, store.selectedClip == initial { store.error = error.localizedDescription }
+      }
+    }
+  }
+
+  private func link(_ title: String, value: String, choose: @escaping () -> Void) -> some View {
+    HStack {
       VStack(alignment: .leading) {
         Text(title)
-        Text(value.isEmpty ? "Choose an installed " + (directory ? "folder" : "file") : value)
+        Text(value.isEmpty ? "Choose installed component" : value)
           .font(.caption2).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
       }
       Spacer()
-      Button("Choose…") {
-        let panel = NSOpenPanel()
-        panel.title = title
-        panel.canChooseDirectories = directory
-        panel.canChooseFiles = !directory
-        panel.allowsMultipleSelection = false
-        if !value.isEmpty { panel.directoryURL = URL(fileURLWithPath: value).deletingLastPathComponent() }
-        guard panel.runModal() == .OK, let url = panel.url, var links = selected else { return }
-        links[keyPath: property] = url.standardizedFileURL.resolvingSymlinksInPath().path
-        if directory { rememberedDonor = links.donorDirectory }
-        if property == \.keyPath {
-          rememberedKey = links.keyPath
-          let sibling = url.deletingLastPathComponent().appendingPathComponent(H3PlatoEncoderLinks.sinkFilename)
-          if FileManager.default.isReadableFile(atPath: sibling.path) {
-            links.sinkPath = sibling.path
-            rememberedSink = sibling.path
-          }
-        }
-        if property == \.sinkPath { rememberedSink = links.sinkPath }
-        set(links)
-      }.accessibilityLabel("Choose " + title)
+      Button("Choose…", action: choose).accessibilityLabel("Choose " + title)
     }
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       Picker("Text encoder", selection: Binding(get: { selected != nil }, set: { enabled in
-        set(enabled ? (profileLinks ?? defaults()) : nil)
+        if enabled { selectProjectedEncoder() } else { set(nil) }
       })) {
         Text("Qwen3-VL-32B").tag(false).disabled(profileLinks != nil)
         Text("Qwen3.5-4B · Plato’s Key").tag(true).disabled(!canSelect)
       }.accessibilityIdentifier("h3-text-encoder")
-      if selected != nil {
-        Text("Experimental · Independent text-to-video with generated audio. Use 32B when exact dialogue matters.")
+      if var links = selected {
+        Text("Independent text-to-video with generated audio. The trained text key reproduced the spoken test line. Wording can vary with the prompt and seed.")
           .font(.caption2).foregroundStyle(.secondary)
-        link("4-bit donor", \.donorDirectory, directory: true)
-        link("H3 ridge key", \.keyPath)
-        link("First-token sink", \.sinkPath)
+        link("4-bit donor", value: links.donorDirectory) {
+          guard let url = browse("4-bit donor", current: links.donorDirectory, directory: true) else { return }
+          links.donorDirectory = url.standardizedFileURL.resolvingSymlinksInPath().path
+          rememberAndApply(links)
+        }
+        Picker("Projection key", selection: Binding(get: { links.variant }, set: { variant in
+          if let variant { chooseKey(links, variant: variant) }
+        })) {
+          ForEach(H3PlatoKeySelection.Variant.allCases, id: \.self) { variant in
+            Text(H3PlatoEncoderLinks.label(for: variant)).tag(Optional(variant))
+          }
+        }.accessibilityIdentifier("h3-projection-key-variant")
+        link(checkingKey ? "Verifying H3 projection key…" : "Key file", value: links.keyPath) { chooseKey(links) }
+        if let target = links.targetTokenizerPath {
+          link("H3 target tokenizer", value: target) {
+            guard let url = browse("Original H3 target tokenizer", current: target) else { return }
+            links.targetTokenizerPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+            rememberAndApply(links)
+          }
+        }
+        link("First-token sink", value: links.sinkPath) {
+          guard let url = browse("First-token sink", current: links.sinkPath) else { return }
+          links.sinkPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+          rememberAndApply(links)
+        }
         if profileLinks != nil {
           Text("Choose a standard H3 model profile to use the 32B encoder.").font(.caption2).foregroundStyle(.secondary)
         }
       }
-    }
+    }.disabled(checkingKey)
   }
 }

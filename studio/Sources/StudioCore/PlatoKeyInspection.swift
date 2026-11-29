@@ -44,7 +44,7 @@ public struct PlatoKeyInspection: Encodable, Identifiable, Sendable {
   public let source: URL
   public let fileBytes: Int64
   public var id: String { sha256 }
-  public var supportsH3TextGeneration: Bool { sha256 == H3PlatoKeySelection.keySHA256 }
+  public var supportsH3TextGeneration: Bool { H3PlatoKeySelection.Variant(keySHA256: sha256) != nil }
 
   public static func inspect(_ url: URL) throws -> Self {
     try inspect(url, releases: releases)

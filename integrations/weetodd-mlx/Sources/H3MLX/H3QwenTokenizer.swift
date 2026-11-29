@@ -64,6 +64,10 @@ public final class H3QwenTokenizer {
       throw H3CheckpointError.invalid("Qwen tokenizer is not a bounded regular JSON file.")
     }
     let bytes = try handle.read(upToCount: 32 * 1024 * 1024 + 1) ?? Data()
+    try self.init(bytes: bytes, useCheckpointSplit: false)
+  }
+
+  convenience init(bytes: Data, useCheckpointSplit: Bool) throws {
     guard bytes.count <= 32 * 1024 * 1024,
       let root = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
       let model = root["model"] as? [String: Any], model["type"] as? String == "BPE",
@@ -74,7 +78,7 @@ public final class H3QwenTokenizer {
       let steps = pre["pretokenizers"] as? [[String: Any]], steps.count == 2,
       steps[0]["type"] as? String == "Split",
       let pattern = steps[0]["pattern"] as? [String: String],
-      pattern["Regex"] != nil,
+      let checkpointSplit = pattern["Regex"],
       steps[1]["type"] as? String == "ByteLevel",
       let normalizer = root["normalizer"] as? [String: Any],
       normalizer["type"] as? String == "NFC" else {
@@ -96,8 +100,32 @@ public final class H3QwenTokenizer {
       }
       vocab[token] = Int32(id)
     }
-    try self.init(vocabulary: vocab, merges: merges, regex: Self.correctedSplit,
+    try self.init(vocabulary: vocab, merges: merges, regex: useCheckpointSplit ? checkpointSplit : Self.correctedSplit,
       specialIDs: specials)
+  }
+
+  /// Byte-level BPE tokens may end inside a UTF-8 scalar. Match standalone token decoding,
+  /// including its replacement character; joining the byte pieces first would change donor input.
+  func individualPieces(_ ids: [Int32]) throws -> [String] {
+    let wanted = Set(ids)
+    let bytesByScalar = Dictionary(uniqueKeysWithValues: Self.byteGlyphs.enumerated().map {
+      ($0.element.unicodeScalars.first!, UInt8($0.offset))
+    })
+    var pieces: [Int32: String] = [:]
+    for (encoded, id) in vocabulary where wanted.contains(id) {
+      let bytes = try encoded.unicodeScalars.map { scalar in
+        guard let byte = bytesByScalar[scalar] else {
+          throw H3CheckpointError.invalid("Unexpected byte-level target token.")
+        }
+        return byte
+      }
+      pieces[id] = String(decoding: bytes, as: UTF8.self)
+    }
+    for (special, id) in specialIDs where wanted.contains(id) { pieces[id] = special }
+    return try ids.map { id in
+      guard let piece = pieces[id] else { throw H3CheckpointError.invalid("Unknown target token ID.") }
+      return piece
+    }
   }
 
   public func encode(_ prompt: String) throws -> [Int32] {

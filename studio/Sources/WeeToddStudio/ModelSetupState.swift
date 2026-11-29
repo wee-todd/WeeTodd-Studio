@@ -10,6 +10,7 @@ import StudioCore
   @Published var selectedPreset: ModelSetupPreset?
   @Published var roots: [String] = []
   @Published var selection = ModelSetupSelection()
+  @Published var platoTargetTokenizer: String?
   @Published var memoryMode = ModelSetupMemoryMode.automatic
   @Published var warnings: [String] = []
   @Published var error = ""
@@ -99,6 +100,7 @@ import StudioCore
     selectedPreset = preset
     roots = []
     selection = ModelSetupSelection()
+    platoTargetTokenizer = nil
     memoryMode = .automatic
     warnings = []
     error = ""
@@ -140,11 +142,11 @@ import StudioCore
     defer {preparingRecipe=false}
     do {
       if preset.id.hasPrefix("swift-") {
-        let selected=selection.components, mode=memoryMode
+        let selected=selection.components, mode=memoryMode, targetTokenizer=platoTargetTokenizer
         let recipe = try await Task.detached(priority:.userInitiated) {
-          try NativeModelSetup.recipe(preset:preset,selected:selected,memoryMode:mode)
+          try NativeModelSetup.recipe(preset:preset,selected:selected,memoryMode:mode,platoTargetTokenizer:targetTokenizer)
         }.value
-        guard selectedPreset?.id==preset.id,selection.components==selected,memoryMode==mode else { return }
+        guard selectedPreset?.id==preset.id,selection.components==selected,memoryMode==mode,platoTargetTokenizer==targetTokenizer else { return }
         let staged = try NativeModelSetup.stage(recipe, directory: store.runtime.profilesDirectory)
         if preset.task == "t2v" {
           let probe = StudioStore.supportDirectory.appendingPathComponent("SetupPreflight/\(UUID().uuidString)")

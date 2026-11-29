@@ -2,40 +2,84 @@ import Foundation
 import InferenceContracts
 
 /// Per-clip links to the installed donor and the two released H3 projection assets.
-public struct H3PlatoEncoderLinks: Codable, Equatable {
+public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   public var donorDirectory: String
   public var keyPath: String
   public var sinkPath: String
+  public var targetTokenizerPath: String?
+  // Ridge predates persisted key hashes. Keep its original document and fingerprint encoding.
+  private var selectedKeySHA256: String?
+  private enum CodingKeys: String, CodingKey {
+    case donorDirectory, keyPath, sinkPath, targetTokenizerPath
+    case selectedKeySHA256 = "keySHA256"
+  }
+  public var keySHA256: String { selectedKeySHA256 ?? H3PlatoKeySelection.Variant.ridge.keySHA256 }
+  public var variant: H3PlatoKeySelection.Variant? { H3PlatoKeySelection.Variant(keySHA256: keySHA256) }
 
-  public init(donorDirectory: String = "", keyPath: String = "", sinkPath: String = "") {
+  public init(donorDirectory: String = "", keyPath: String = "", sinkPath: String = "",
+    keySHA256: String? = nil, targetTokenizerPath: String? = nil) {
     self.donorDirectory = donorDirectory
     self.keyPath = keyPath
     self.sinkPath = sinkPath
+    self.selectedKeySHA256 = keySHA256 == H3PlatoKeySelection.Variant.ridge.keySHA256 ? nil : keySHA256
+    self.targetTokenizerPath = targetTokenizerPath
   }
 
-  public static let keyFilename = "minimax_h3_32b_pk_ridge_qwen3.5_4b.safetensors"
+  public static var keyFilename: String { H3PlatoKeySelection.Variant.ridge.filename }
+  public static var targetTokenizerFilename: String { H3PlatoKeySelection.targetTokenizerFilename }
+  public static func label(for variant: H3PlatoKeySelection.Variant?) -> String {
+    switch variant {
+    case .ridge: "Ridge"
+    case .textLoRA: "Trained text LoRA · recommended for dialogue"
+    case .textVisionLoRA: "Text + vision key · text only"
+    case nil: "Unknown key"
+    }
+  }
+
+  /// Run on a background queue. Identify the actual bytes, including renamed files.
+  public func selectingKey(_ url: URL, targetTokenizer: String? = nil) throws -> Self {
+    let file = url.standardizedFileURL.resolvingSymlinksInPath()
+    let inspected = try PlatoKeyInspection.inspect(file)
+    guard let variant = H3PlatoKeySelection.Variant(keySHA256: inspected.sha256) else {
+      throw StudioError.invalid("This published key has not qualified for Qwen3.5-4B H3 text generation in Studio.")
+    }
+    let target = variant == .ridge ? nil : targetTokenizer ?? targetTokenizerPath
+      ?? url.deletingLastPathComponent().appendingPathComponent(Self.targetTokenizerFilename).path
+    return Self(donorDirectory: donorDirectory, keyPath: file.path, sinkPath: sinkPath,
+      keySHA256: variant.keySHA256, targetTokenizerPath: target)
+  }
   public static var sinkFilename: String { H3PlatoKeySelection.sinkFilename }
   public static let donorFiles = ["config.json", "model.safetensors", "tokenizer.json"]
 
   public var sourcePaths: [String] {
     let root = URL(fileURLWithPath: donorDirectory)
-    return Self.donorFiles.map { root.appendingPathComponent($0).path } + [keyPath, sinkPath]
+    return Self.donorFiles.map { root.appendingPathComponent($0).path } + [keyPath, sinkPath] + [targetTokenizerPath].compactMap { $0 }
   }
 
   func resolved() throws -> H3PlatoKeySelection {
-    for (name, path) in [("Qwen3.5-4B donor folder", donorDirectory), ("H3 ridge key", keyPath), ("H3 first-token sink", sinkPath)] {
+    guard let variant else {
+      throw StudioError.invalid("Choose a verified H3 projection key supported by Studio.")
+    }
+    guard (variant == .ridge) == (targetTokenizerPath == nil) else {
+      throw StudioError.invalid("Trained H3 keys require the original H3 tokenizer for text alignment. Ridge uses the donor tokenizer alone.")
+    }
+    var paths = [("Qwen3.5-4B donor folder", donorDirectory), ("H3 projection key", keyPath), ("H3 first-token sink", sinkPath)]
+    if let targetTokenizerPath { paths.append(("H3 target tokenizer", targetTokenizerPath)) }
+    for (name, path) in paths {
       guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count <= 4096 else {
         throw StudioError.invalid("Link the installed " + name + " in the H3 text encoder settings.")
       }
     }
     return H3PlatoKeySelection(donorDirectory: URL(fileURLWithPath: donorDirectory),
-      keyURL: URL(fileURLWithPath: keyPath), sinkURL: URL(fileURLWithPath: sinkPath))
+      keyURL: URL(fileURLWithPath: keyPath), sinkURL: URL(fileURLWithPath: sinkPath), variant: variant,
+      targetTokenizerURL: targetTokenizerPath.map { URL(fileURLWithPath: $0) })
   }
 
   public static func fromRecipe(_ value: Any?) throws -> Self? {
     guard let value else { return nil }
     let selection = try H3PlatoKeySelection(recipe: value)
-    return Self(donorDirectory: selection.donorDirectory.path, keyPath: selection.keyURL.path, sinkPath: selection.sinkURL.path)
+    return Self(donorDirectory: selection.donorDirectory.path, keyPath: selection.keyURL.path, sinkPath: selection.sinkURL.path,
+      keySHA256: selection.variant.keySHA256, targetTokenizerPath: selection.targetTokenizerURL?.path)
   }
 
   func recipe() throws -> [String: String] {
@@ -47,7 +91,49 @@ public struct H3PlatoEncoderLinks: Codable, Equatable {
         throw StudioError.invalid("Relink the missing H3 projected encoder input: " + path)
       }
     }
+    if let targetTokenizerPath { try Self.verifyTargetTokenizer(URL(fileURLWithPath: targetTokenizerPath)) }
     return fields
+  }
+
+  private static func verifyTargetTokenizer(_ url: URL) throws {
+    let target = url.resolvingSymlinksInPath()
+    guard let size = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...32 * 1024 * 1024).contains(size) else {
+      throw StudioError.invalid("Choose the original H3 target tokenizer for the trained key.")
+    }
+    do { try GenerationLibraryFileIdentity.verifyRelease(target, bytes: Int64(size), sha256: H3PlatoKeySelection.targetTokenizerSHA256) }
+    catch {
+      try Task.checkCancellation()
+      throw StudioError.invalid("The target tokenizer checksum differs from the original H3 tokenizer. Relink its tokenizer.json for trained-key alignment.")
+    }
+  }
+
+  /// Resolve initial links only after the user chooses the 4B encoder. File verification belongs off the UI thread.
+  public static func initialSelection(library: URL?, remembered: Self) -> Self {
+    guard let library else { return remembered }
+    let keys = library.appendingPathComponent("WeeTodd/PlatoKeys/H3")
+    var result = remembered
+    let donor = library.appendingPathComponent("WeeTodd/assistant-qualification/Qwen3.5-4B-MLX-4bit")
+    let sink = keys.appendingPathComponent(sinkFilename)
+    let fm = FileManager.default
+    if result.donorDirectory.isEmpty, fm.isReadableFile(atPath: donor.path) { result.donorDirectory = donor.path }
+    if result.sinkPath.isEmpty, fm.isReadableFile(atPath: sink.path) { result.sinkPath = sink.path }
+    guard remembered.keyPath.isEmpty else { return result }
+    for variant in [H3PlatoKeySelection.Variant.textLoRA, .ridge] {
+      let file = keys.appendingPathComponent(variant.filename).resolvingSymlinksInPath()
+      guard (try? GenerationLibraryFileIdentity.verifyRelease(file, bytes: Int64(variant.fileBytes), sha256: variant.keySHA256)) != nil else { continue }
+      var target: URL?
+      if variant == .textLoRA {
+        let support = library.appendingPathComponent("WeeTodd/H3/Support")
+        target = [keys.appendingPathComponent(targetTokenizerFilename),
+          support.appendingPathComponent("h3-swift-fl2va-support/tokenizer/tokenizer.json"),
+          support.appendingPathComponent("h3-swift-ref2va-support/tokenizer/tokenizer.json")]
+          .first { (try? verifyTargetTokenizer($0)) != nil }
+        guard target != nil else { continue }
+      }
+      return Self(donorDirectory: result.donorDirectory, keyPath: file.path, sinkPath: result.sinkPath,
+        keySHA256: variant.keySHA256, targetTokenizerPath: target?.path)
+    }
+    return result
   }
 
   public static func validateTask(clip: Clip, in project: StudioProject) throws {

@@ -682,11 +682,16 @@ import UniformTypeIdentifiers
     videoDecodeDiagnostics.merge(H3VideoDecodePrecision.executionDiagnostics(
       requested: requestedVideoPrecision, applied: nil)) { _, value in value }
     var textEncoder: [String: Any] = ["model": "Qwen3-VL-32B", "mode": "native"]
-    if textRequest?.platoTextEncoder != nil {
+    if let selection = textRequest?.platoTextEncoder {
       textEncoder = ["model": "Qwen3.5-4B", "mode": "projected", "target": "H3 Qwen3-VL-32B",
         "donorPrecision": "MLX affine 4-bit", "format": H3PlatoKeySelection.format,
         "donorWeightsSHA256": H3PlatoKeySelection.donorWeightsSHA256,
-        "keySHA256": H3PlatoKeySelection.keySHA256, "sinkSHA256": H3PlatoKeySelection.sinkSHA256]
+        "variant": selection.variant.rawValue, "keySHA256": selection.variant.keySHA256,
+        "sinkSHA256": H3PlatoKeySelection.sinkSHA256]
+      if selection.variant != .ridge {
+        textEncoder["alignment"] = "forced_qwen_seg"
+        textEncoder["targetTokenizerSHA256"] = H3PlatoKeySelection.targetTokenizerSHA256
+      }
     }
     let preflightSeconds = Date().timeIntervalSince(started)
     if arguments[0] == "preflight" {

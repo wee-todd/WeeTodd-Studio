@@ -7,6 +7,7 @@ import TensorIO
 /// folded in), channel-last convolution kernels, and affine 4-bit matrices with group size 64.
 struct H3PlatoQwenDonor {
   let file: SafeTensorFile
+  let adapter: H3PlatoTextAdapter?
   private let root = "language_model.model."
 
   private func weight(_ name: String) throws -> MLXArray {
@@ -14,8 +15,9 @@ struct H3PlatoQwenDonor {
   }
 
   private func linear(_ x: MLXArray, _ name: String) throws -> MLXArray {
-    try quantizedMatmul(x, weight(name + ".weight"), scales: weight(name + ".scales"),
+    let base = try quantizedMatmul(x, weight(name + ".weight"), scales: weight(name + ".scales"),
       biases: weight(name + ".biases"), groupSize: 64, bits: 4)
+    return try adapter?.addingUpdate(to: base, input: x, name: name) ?? base
   }
 
   private func embeddings(_ ids: [Int32]) throws -> MLXArray {
@@ -38,11 +40,21 @@ struct H3PlatoQwenDonor {
       groupSize: 64, bits: 4)
   }
 
-  func encode(_ ids: [Int32], progress: (Int, Int) throws -> Void) throws -> MLXArray {
+  func encode(_ ids: [Int32], selectedRows: [Int]?, progress: (Int, Int) throws -> Void) throws -> MLXArray {
     var hidden = try embeddings(ids)
     eval(hidden)
-    try progress(0, 32)
-    for index in 0..<32 {
+    let lastDepth = adapter == nil ? 32 : H3PlatoTextAdapter.lastDepth
+    let indices = selectedRows.map { MLXArray($0.map(Int32.init)) }
+    var captured: [Int: MLXArray] = [:]
+    func capture(_ depth: Int) {
+      guard let indices, H3PlatoTextAdapter.tapDepths.contains(depth) else { return }
+      let rows = hidden[indices]
+      eval(rows)
+      captured[depth] = rows
+    }
+    capture(0)
+    try progress(0, lastDepth)
+    for index in 0..<lastDepth {
       try Task.checkCancellation()
       let prefix = "layers.\(index)."
       let normed = try MLXFast.rmsNorm(hidden, weight: weight(prefix + "input_layernorm.weight"), eps: 1e-6)
@@ -55,7 +67,17 @@ struct H3PlatoQwenDonor {
       let up = try linear(ff, prefix + "mlp.up_proj")
       hidden = try residual + linear(silu(gate) * up, prefix + "mlp.down_proj")
       eval(hidden)
-      try progress(index + 1, 32)
+      capture(index + 1)
+      try progress(index + 1, lastDepth)
+    }
+    if adapter != nil {
+      let taps = try H3PlatoTextAdapter.tapDepths.map { depth in
+        guard let rows = captured[depth] else { throw H3CheckpointError.invalid("Missing trained H3 text tap.") }
+        return rows
+      }
+      let output = concatenated(taps, axis: -1)
+      eval(output)
+      return output
     }
     let output = try MLXFast.rmsNorm(hidden, weight: weight("norm.weight"), eps: 1e-6)
     eval(output)

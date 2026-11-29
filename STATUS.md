@@ -1,5 +1,29 @@
 # WeeTodd Studio implementation status
 
+## November 28 H3 trained text keys
+
+The two trained Qwen3.5-4B releases apply rank-32 adapter updates inside the donor. For each original H3 text token, the worker encodes its pieces with the donor tokenizer and takes the last donor row. It projects six layers in the fitted order into H3’s 5,120-wide text space and applies the published first-token sink. The two files share all 260 text tensors byte for byte. The larger release carries 199 additional vision tensors. This comparison exercises text-only generation. [Published keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5) · [Publisher’s encoder implementation](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders/tree/dd1d07a4c02fac7a7e31c6055598c9c18a69ac5d)
+
+Both files produced identical BF16 conditioning for a nine-token multilingual test that expands to 11 donor rows. Against an independent same-weight LoRA donor and publisher projection, the lowest row cosine was 0.999969 and the largest relative L2 error was 0.83%. The first-token sink matched exactly.
+
+The requested line was **“The blue cup is on the table.”** At seed 42817 both trained 4B files and the native 32B control reproduced all seven words according to Apple SpeechTranscriber and DictationTranscriber. Both recognizers heard “The work is on the left” in the earlier ridge clip. The trained 4B movies matched each other byte for byte, including decoded audio and video. The fresh 32B movie also matched the original 32B control.
+
+| Same-prompt, same-seed result | Native 32B paged Q8 | Trained 4B text | Trained 4B text + vision |
+| --- | ---: | ---: | ---: |
+| Recognized words matching the script | 7/7 | 7/7 | 7/7 |
+| Key file size (decimal MB) | — | 242.29 | 412.70 |
+| Encoder weights, key and sink on disk (GiB) | 25.57 | 3.05 | 3.21 |
+| Standalone preflight (s) | 0.47 | 2.23 | 2.33 |
+| Text encoding after preflight (s) | 8.56 | 2.34 | 2.62 |
+| In-worker preflight and full text stage (s) | 9.47 | 4.58 | 5.04 |
+| Full render, including in-worker preflight (s) | 308.39 | 287.05 | 300.95 |
+| Peak worker footprint through text release (GiB) | 1.11 | 1.04 | 1.05 |
+| Peak worker footprint over the full render (GiB) | 7.28 | 7.32 | 7.32 |
+
+All three spoke from 2.04 to 4.14 seconds according to SpeechTranscriber. The trained 4B word boundaries matched the 32B boundaries in that recognizer and differed by at most 30 ms in DictationTranscriber. Apple Vision tracked all 124 frames. At the strongest full-clip correlation, lip opening followed audio energy by four frames for 4B and five frames for 32B. Within the speech window the offset was five frames for all three. This is a broad mouth-motion measure. Individual phoneme alignment was not evaluated.
+
+Each render used a fresh worker on the same M3 Ultra (80 GPU cores, 256 GiB), 896 × 512 at 24 fps, the BF16 H3 FL2VA transformer, four Turbo Euler evaluations, FP32 video decode and generated stereo audio. Filesystem caches were warm. CPU compilation overlapped parts of the runs. The smaller trained key saved 21.34 seconds end to end in this comparison. The two byte-identical trained outputs took different times, so a single run per file cannot establish a repeatable difference between them. The smaller file is the recommended Studio 4B choice for dialogue. Exact wording on other prompts and seeds requires separate evaluation. [Studio setup](studio/README.md#models-loras-and-generation-presets)
+
 ## November 28 H3 text generation with Plato’s Key
 
 Studio can run the released Qwen3.5-4B ridge key for independent native H3 text-to-video with generated audio.
@@ -33,11 +57,10 @@ tracked the mouth in all 124 frames of each clip. Lip opening and audio energy c
 in both clips. The strongest correlation occurred with mouth movement five frames after audio for 32B
 and two frames before audio for 4B. This measures broad timing. Phoneme-level lip sync is unverified.
 
-The 4B donor cut post-preflight encoding time by 39%. Its preflight checks the 3.03 GB weight file and
+In this earlier ridge comparison, the 4B donor cut post-preflight encoding time by 39%. Its preflight checks the 3.03 GB weight file and
 tokenizes the prompt. Each render repeats preflight in its own process. Total wall time was 4% shorter
 in this one pair, and peak full-render memory was essentially the same. Filesystem caches were warm,
-and other app components compiled on the CPU during part of the test. Use the standard encoder for
-scripted dialogue when exact wording matters.
+and other app components compiled on the CPU during part of the test. The trained-key results above cover the same scripted line.
 
 ## November 18 shared model library and editable generation presets
 

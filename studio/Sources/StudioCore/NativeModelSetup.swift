@@ -274,16 +274,16 @@ public enum NativeModelSetup {
         component("omni_contract","Pinned official fastvideo_inference.json contract",["file"]),
         component("vision_encoder","Compatible Qwen3-VL vision source",["file","directory"])])
     let projected = ModelSetupPreset(id: "swift-h3-plato-text", name: "MiniMax H3 · Projected Qwen3.5-4B · Text to video",
-      engine: "h3", task: "t2v", description: "Link the installed 4-bit donor, H3 ridge key and first-token sink for experimental text-only generation.",
+      engine: "h3", task: "t2v", description: "Link the installed 4-bit donor, qualified H3 projection key and first-token sink for experimental text-only generation.",
       components: h3.filter { !["text_encoder", "tokenizer", "processor"].contains($0.key) } + [
         component("plato_donor", "Qwen3.5-4B MLX 4-bit donor folder", ["directory"], importOnly: true),
-        component("plato_key", "H3 Qwen3.5-4B ridge key", ["file"], importOnly: true),
+        component("plato_key", "H3 Qwen3.5-4B projection key", ["file"], importOnly: true),
         component("plato_sink", "H3 first-token sink", ["file"], importOnly: true)])
     return ordinary + [projected,h3Fun,vdn,vdn50,omni] + fast + dfr + references + [union] + controls + [crossviewIngredients] + guided + automaticDuration
   }
 
   public static func recipe(preset: ModelSetupPreset, selected: [String: String],
-    memoryMode: ModelSetupMemoryMode) throws -> [String: Any] {
+    memoryMode: ModelSetupMemoryMode, platoTargetTokenizer: String? = nil) throws -> [String: Any] {
     guard catalog().contains(where: { $0.id == preset.id }),
       Set(selected.keys) == Set(preset.components.map(\.key)) else {
       throw StudioError.invalid("Choose one component for every native setup field.")
@@ -450,9 +450,10 @@ public enum NativeModelSetup {
       guard let donor = components.removeValue(forKey: "plato_donor") as? String,
         let key = components.removeValue(forKey: "plato_key") as? String,
         let sink = components.removeValue(forKey: "plato_sink") as? String else {
-        throw StudioError.invalid("Link the Qwen3.5-4B donor, H3 ridge key and first-token sink.")
+        throw StudioError.invalid("Link the Qwen3.5-4B donor, H3 projection key and first-token sink.")
       }
-      let links = H3PlatoEncoderLinks(donorDirectory: donor, keyPath: key, sinkPath: sink)
+      let links = try H3PlatoEncoderLinks(donorDirectory: donor, sinkPath: sink)
+        .selectingKey(URL(fileURLWithPath: selected["plato_key"] ?? key), targetTokenizer: platoTargetTokenizer)
       projected = try links.recipe()
       components["tokenizer"] = URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
     }
@@ -563,7 +564,7 @@ private enum NativeModelInspector {
     if engine == "h3" {
       if key == "plato_key" {
         guard !directory, url.pathExtension == "safetensors" else { return false }
-        return (try? PlatoKeyInspection.inspect(url).sha256) == H3PlatoKeySelection.keySHA256
+        return (try? PlatoKeyInspection.inspect(url).supportsH3TextGeneration) == true
       }
       if key == "plato_sink" {
         guard !directory, (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 20_648 else { return false }

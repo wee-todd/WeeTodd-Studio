@@ -4,20 +4,26 @@ import InferenceContracts
 import MLX
 import TensorIO
 
-/// Text-only conditioning for the Qwen3.5-4B → H3 single-layer ridge release.
+/// Text-only conditioning for the Qwen3.5-4B → H3 ridge and trained text projections.
 public enum H3PlatoKeyEncoder {
   private static let configDigest = "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa"
   private static let tokenizerDigest = "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
 
-  // Retain only three validated file descriptors and the most recent token IDs. Each lookup
+  // Retain one validated descriptor per pinned asset and the most recent token plan. Each lookup
   // compares inode, size, mtime and ctime through TensorIO before reusing a verification.
   private final class AdmissionCache: @unchecked Sendable {
     let lock = NSLock()
     var files: [String: SafeTensorFile] = [:]
     var prompt: String?
-    var ids: [Int32] = []
+    var tokens: TokenPlan?
   }
   private static let cache = AdmissionCache()
+
+  struct TokenPlan {
+    let donorIDs: [Int32]
+    let outputIDs: [Int32]
+    let lastDonorRows: [Int]?
+  }
 
   private struct Inputs {
     let model: SafeTensorFile
@@ -26,14 +32,16 @@ public enum H3PlatoKeyEncoder {
   }
 
   /// Validates the exact converted weights, fitted key, text tokenizer and geometry before MLX allocation.
-  public static func validate(donor: URL, key: URL, tokenizer: URL, sink: URL? = nil) throws {
+  public static func validate(donor: URL, key: URL, tokenizer: URL, sink: URL? = nil,
+    targetTokenizer: URL? = nil, variant: H3PlatoKeySelection.Variant = .ridge) throws {
     _ = try checkedData(tokenizer, bytes: 19_989_343, digest: tokenizerDigest)
-    _ = try inputs(donor: donor, key: key, sink: sink)
+    if variant != .ridge { _ = try checkedTarget(targetTokenizer) }
+    _ = try inputs(donor: donor, key: key, sink: sink, variant: variant)
   }
 
-  private static func inputs(donor: URL, key: URL, sink: URL?) throws -> Inputs {
+  private static func inputs(donor: URL, key: URL, sink: URL?, variant: H3PlatoKeySelection.Variant) throws -> Inputs {
     _ = try checkedData(donor.appendingPathComponent("config.json"), bytes: 3366, digest: configDigest)
-    let map = try checkedFile(key, bytes: 52_460_548, digest: H3PlatoKeySelection.keySHA256)
+    let map = try checkedFile(key, bytes: UInt64(variant.fileBytes), digest: variant.keySHA256)
     let sinkFile = try sink.map { try checkedFile($0, bytes: 20_648, digest: H3PlatoKeySelection.sinkSHA256) }
     let weights = try checkedFile(donor.appendingPathComponent("model.safetensors"),
       bytes: 3_034_300_695, digest: H3PlatoKeySelection.donorWeightsSHA256)
@@ -68,12 +76,25 @@ public enum H3PlatoKeyEncoder {
     return file
   }
 
-  /// The release's token-span fit uses the donor's native sequence at inference, without a chat template.
-  public static func tokenIDs(prompt: String, tokenizer: URL) throws -> [Int32] {
+  private static func checkedTarget(_ target: URL?) throws -> Data {
+    guard let target else { throw H3CheckpointError.invalid("Trained H3 keys require the target Qwen tokenizer.") }
+    return try checkedData(target, bytes: 7_032_403, digest: H3PlatoKeySelection.targetTokenizerSHA256)
+  }
+
+  public static func tokenIDs(prompt: String, tokenizer: URL, targetTokenizer: URL? = nil,
+    variant: H3PlatoKeySelection.Variant = .ridge) throws -> [Int32] {
+    try tokenPlan(prompt: prompt, tokenizer: tokenizer, targetTokenizer: targetTokenizer, variant: variant).outputIDs
+  }
+
+  static func tokenPlan(prompt: String, tokenizer: URL, targetTokenizer: URL?,
+    variant: H3PlatoKeySelection.Variant) throws -> TokenPlan {
     let data = try checkedData(tokenizer, bytes: 19_989_343, digest: tokenizerDigest)
+    let target = variant == .ridge ? nil : try checkedTarget(targetTokenizer)
     cache.lock.lock()
     defer { cache.lock.unlock() }
-    if prompt == cache.prompt { return cache.ids }
+    if prompt == cache.prompt, let tokens = cache.tokens, (tokens.lastDonorRows == nil) == (target == nil) {
+      return tokens
+    }
     struct Spec: Decodable {
       struct Model: Decodable { let vocab: [String: Int32]; let merges: [[String]] }
       struct Pre: Decodable {
@@ -93,24 +114,50 @@ public enum H3PlatoKeyEncoder {
       merges: spec.model.merges.map { $0.joined(separator: " ") }, regex: regex,
       specialIDs: Dictionary(uniqueKeysWithValues: spec.added_tokens.map { ($0.content, $0.id) }),
       maximumEntries: 250_000)
-    let ids = try encoder.encode(prompt)
-    guard (1...H3QwenRequest.maximumTextRows).contains(ids.count),
-      ids.allSatisfy({ (0..<248_320).contains($0) }) else {
-      throw H3CheckpointError.invalid("H3 Plato’s Key accepts 1–\(H3QwenRequest.maximumTextRows) donor text tokens.")
+    let tokens: TokenPlan
+    if let target {
+      let segmenter = try H3QwenTokenizer(bytes: target, useCheckpointSplit: true)
+      let targetIDs = try segmenter.encode(prompt)
+      try validateOutputLength(targetIDs.count)
+      let pieces = try segmenter.individualPieces(targetIDs)
+      var donorIDs: [Int32] = [], selected: [Int] = []
+      for piece in pieces {
+        let ids = try encoder.encode(piece)
+        donorIDs.append(contentsOf: ids.isEmpty ? try encoder.encode(" ") : ids)
+        guard donorIDs.count <= H3QwenRequest.maximumTextRows else {
+          throw H3CheckpointError.invalid("Forced segmentation exceeds the H3 donor window of \(H3QwenRequest.maximumTextRows) text tokens.")
+        }
+        selected.append(donorIDs.count - 1)
+      }
+      tokens = TokenPlan(donorIDs: donorIDs, outputIDs: targetIDs, lastDonorRows: selected)
+    } else {
+      let ids = try encoder.encode(prompt)
+      try validateOutputLength(ids.count)
+      tokens = TokenPlan(donorIDs: ids, outputIDs: ids, lastDonorRows: nil)
+    }
+    guard tokens.donorIDs.allSatisfy({ (0..<248_320).contains($0) }) else {
+      throw H3CheckpointError.invalid("H3 Plato’s Key input contains an unknown donor token.")
     }
     cache.prompt = prompt
-    cache.ids = ids
-    return ids
+    cache.tokens = tokens
+    return tokens
+  }
+
+  private static func validateOutputLength(_ count: Int) throws {
+    guard (1...H3QwenRequest.maximumTextRows).contains(count) else {
+      throw H3CheckpointError.invalid("H3 Plato’s Key accepts 1–\(H3QwenRequest.maximumTextRows) output text tokens.")
+    }
   }
 
   public static func encode(prompt: String, donor: URL, key: URL, tokenizer: URL,
-    sink: URL? = nil, progress: (Int, Int) throws -> Void = { _, _ in }) throws -> H3QwenTextEncoder.Output {
+    sink: URL? = nil, targetTokenizer: URL? = nil, variant: H3PlatoKeySelection.Variant = .ridge,
+    progress: (Int, Int) throws -> Void = { _, _ in }) throws -> H3QwenTextEncoder.Output {
     guard Device.defaultDevice().deviceType == .gpu else {
       throw H3CheckpointError.invalid("H3 Plato’s Key conditioning requires an MLX Metal device.")
     }
     try Task.checkCancellation()
-    let ids = try tokenIDs(prompt: prompt, tokenizer: tokenizer)
-    let source = try inputs(donor: donor, key: key, sink: sink)
+    let tokens = try tokenPlan(prompt: prompt, tokenizer: tokenizer, targetTokenizer: targetTokenizer, variant: variant)
+    let source = try inputs(donor: donor, key: key, sink: sink, variant: variant)
     let originalLimit = Memory.cacheLimit
     Memory.cacheLimit = 128 * 1024 * 1024
     defer {
@@ -118,7 +165,9 @@ public enum H3PlatoKeyEncoder {
       Memory.clearCache()
       Memory.cacheLimit = originalLimit
     }
-    let states = try H3PlatoQwenDonor(file: source.model).encode(ids, progress: progress)
+    let adapter = variant == .ridge ? nil : try H3PlatoTextAdapter(file: source.key)
+    let states = try H3PlatoQwenDonor(file: source.model, adapter: adapter)
+      .encode(tokens.donorIDs, selectedRows: tokens.lastDonorRows, progress: progress)
     try Task.checkCancellation()
     let mapped = try project(states, matrix: tensor(source.key, "R"),
       donorMean: tensor(source.key, "donor_mean"), targetMean: tensor(source.key, "target_mean"),
@@ -129,12 +178,12 @@ public enum H3PlatoKeyEncoder {
     try source.key.checkUnchanged(at: key)
     if let sink { try source.sink?.checkUnchanged(at: sink) }
     try Task.checkCancellation()
-    return .init(hidden: hidden, tokenIDs: ids, tags: [Int32](repeating: 1, count: ids.count))
+    return .init(hidden: hidden, tokenIDs: tokens.outputIDs, tags: [Int32](repeating: 1, count: tokens.outputIDs.count))
   }
 
   static func project(_ states: MLXArray, matrix: MLXArray, donorMean: MLXArray,
     targetMean: MLXArray, scale: MLXArray, sink: MLXArray?) -> MLXArray {
-    let mapped = matmul(states.asType(.float32) - donorMean, matrix) * scale + targetMean
+    let mapped = matmul(states.asType(.float32) - donorMean.asType(.float32), matrix.asType(.float32)) * scale + targetMean.asType(.float32)
     guard let sink, mapped.dim(0) >= 2 else { return mapped }
     let first = mapped[0]
     let firstRMS = sqrt(mean(first * first))
@@ -149,6 +198,7 @@ public enum H3PlatoKeyEncoder {
       switch desc.dtype {
       case "U32": return MLXArray(bytes, shape, type: UInt32.self)
       case "BF16": return MLXArray(bytes, shape, type: UInt16.self).view(dtype: .bfloat16)
+      case "F16": return MLXArray(bytes, shape, type: UInt16.self).view(dtype: .float16)
       case "F32": return MLXArray(bytes, shape, type: Float.self)
       default: throw H3CheckpointError.invalid("Unsupported donor/key tensor precision: \(name)")
       }

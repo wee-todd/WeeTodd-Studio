@@ -30,6 +30,9 @@ public enum GenerationPresetFields {
       for (key, value) in updates { previous[key] = previous[key].map { merge($0, value) } ?? value }
       return .object(previous)
     }
+    // The encoder hash, paths and optional alignment tokenizer identify one component.
+    // Replacing a trained selection with a historical ridge snapshot must clear its trained fields.
+    if fields["h3PlatoEncoder"] != nil { values.removeValue(forKey: "h3PlatoEncoder") }
     values.merge(fields) { merge($0, $1) }
     return try GenerationPresetValue.object(values).decoded(T.self)
   }
