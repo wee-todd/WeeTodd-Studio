@@ -9,26 +9,28 @@ public struct MLXGuidancePerturbation: Sendable, Equatable {
   public let videoSelfAttentionBlocks:Set<Int>
   public let audioSelfAttentionBlocks:Set<Int>
   public let skipCrossModality:Bool
+  public let videoOnly:Bool
   public static let none=Self()
   public init(videoSelfAttentionBlocks:Set<Int>=[],audioSelfAttentionBlocks:Set<Int>=[],
-    skipCrossModality:Bool=false) {
+    skipCrossModality:Bool=false,videoOnly:Bool=false) {
     self.videoSelfAttentionBlocks=videoSelfAttentionBlocks
     self.audioSelfAttentionBlocks=audioSelfAttentionBlocks
-    self.skipCrossModality=skipCrossModality
+    self.skipCrossModality=skipCrossModality || videoOnly;self.videoOnly=videoOnly
   }
   public struct Block: Sendable, Equatable {
     public let skipVideoSelfAttention:Bool
     public let skipAudioSelfAttention:Bool
     public let skipCrossModality:Bool
+    public let videoOnly:Bool
     public static let none=Self()
     public init(skipVideoSelfAttention:Bool=false,skipAudioSelfAttention:Bool=false,
-      skipCrossModality:Bool=false) {
+      skipCrossModality:Bool=false,videoOnly:Bool=false) {
       self.skipVideoSelfAttention=skipVideoSelfAttention
       self.skipAudioSelfAttention=skipAudioSelfAttention
-      self.skipCrossModality=skipCrossModality
+      self.skipCrossModality=skipCrossModality || videoOnly;self.videoOnly=videoOnly
     }
     var signature:[Int] {
-      [skipVideoSelfAttention ? 1 : 0,skipAudioSelfAttention ? 1 : 0,skipCrossModality ? 1 : 0]
+      [skipVideoSelfAttention ? 1 : 0,skipAudioSelfAttention ? 1 : 0,skipCrossModality ? 1 : 0,videoOnly ? 1 : 0]
     }
   }
   func validate(blockCount:Int) throws {
@@ -39,7 +41,7 @@ public struct MLXGuidancePerturbation: Sendable, Equatable {
   }
   func block(_ index:Int) -> Block {
     Block(skipVideoSelfAttention:videoSelfAttentionBlocks.contains(index),
-      skipAudioSelfAttention:audioSelfAttentionBlocks.contains(index),skipCrossModality:skipCrossModality)
+      skipAudioSelfAttention:audioSelfAttentionBlocks.contains(index),skipCrossModality:skipCrossModality,videoOnly:videoOnly)
   }
 }
 
@@ -52,6 +54,8 @@ public final class MLXAVBlock {
   public let weightShapes: [String:[Int]]
   public private(set) var loadedBytes = 0
   private var weights: [String:MLXWeight] = [:]
+  private var loadedVideoOnly=false
+  private var weightsReady=false
   private var adapters: [String:[MLXLoRA]] = [:]
   private let maximumWeightBytes: Int
   private let baseActivationBytes:Int
@@ -140,10 +144,14 @@ public final class MLXAVBlock {
       (perTokenAudio ? na*ad*14*4 : 0)
   }
 
-  public func load(_ provider:(String,[Int]) throws -> MLXWeight) throws {
+  static func videoWeight(_ name:String) -> Bool {
+    name.hasPrefix("attn1.") || name.hasPrefix("attn2.") || name.hasPrefix("ff.") ||
+      name == "scale_shift_table" || name == "prompt_scale_shift_table"
+  }
+  public func load(videoOnly:Bool=false,_ provider:(String,[Int]) throws -> MLXWeight) throws {
     release()
     do {
-      for name in weightShapes.keys.sorted() {
+      for name in weightShapes.keys.sorted() where !videoOnly || Self.videoWeight(name) {
         try Task.checkCancellation()
         let weight = try provider(name,weightShapes[name]!)
         guard weight.shape == weightShapes[name], weight.storageBytes <= maximumWeightBytes-loadedBytes else {
@@ -153,13 +161,14 @@ public final class MLXAVBlock {
       }
       try MLXWeight.materialize(Array(weights.values))
       try Task.checkCancellation()
+      loadedVideoOnly=videoOnly;weightsReady=true
     } catch { release(); throw error }
   }
 
   public func setAdapters(_ stack: [String:[MLXLoRA]]) throws {
-    guard weights.count == weightShapes.count else { throw LTXError.invalid("Load block before adapters.") }
+    guard weightsReady else { throw LTXError.invalid("Load block before adapters.") }
     for (name,items) in stack {
-      guard name.hasSuffix(".weight"), let shape=weightShapes[name], shape.count == 2,
+      guard name.hasSuffix(".weight"), weights[name] != nil, let shape=weightShapes[name], shape.count == 2,
         items.allSatisfy({ $0.down.shape[1] == shape[1] && $0.up.shape[0] == shape[0] }) else {
         throw LTXError.invalid("Unsupported adapter target or shape: \(name)")
       }
@@ -172,7 +181,7 @@ public final class MLXAVBlock {
 
   public func release() {
     Stream.gpu.synchronize()
-    weights.removeAll(); adapters.removeAll(); loadedBytes=0
+    weights.removeAll(); adapters.removeAll(); loadedBytes=0;weightsReady=false
   }
 
   public func evaluate(_ inputs:[String:MLXArray],
@@ -180,7 +189,7 @@ public final class MLXAVBlock {
     do {
       try Task.checkCancellation()
       try validateInputs(inputs)
-      guard weights.count == weightShapes.count else {
+      guard weightsReady, !loadedVideoOnly || perturbation.videoOnly else {
         throw LTXError.invalid("MLX block is unloaded or inputs are missing/unsupported.")
       }
       var x: [String:MLXArray] = [:]
@@ -297,13 +306,7 @@ public final class MLXAVBlock {
       }
     }
     let vm=modulations("video_modulation","scale_shift_table",9,vd)
-    let am=modulations("audio_modulation","audio_scale_shift_table",9,ad)
     let vp=modulations("video_prompt_modulation","prompt_scale_shift_table",2,vd)
-    let ap=modulations("audio_prompt_modulation","audio_prompt_scale_shift_table",2,ad)
-    let vc=modulations("video_av_modulation","scale_shift_table_a2v_ca_video",4,vd)
-    let ac=modulations("audio_av_modulation","scale_shift_table_a2v_ca_audio",4,ad)
-    let vg=x["video_av_gate"]! + (parameter("scale_shift_table_a2v_ca_video"))[4]
-    let ag=x["audio_av_gate"]! + (parameter("scale_shift_table_a2v_ca_audio"))[4]
     func rotary(_ value:MLXArray,_ key:String,_ width:Int) -> MLXArray {
       let rows=value.shape[0], flat=value.reshaped([rows*heads,width])
       let first=flat[0...,0..<(width/2)], second=flat[0...,(width/2)..<width]
@@ -340,22 +343,32 @@ public final class MLXAVBlock {
       norm(value)*(1+mods[index+1])+mods[index]
     }
     let v=x["video"]!, a=x["audio"]!
-    let vn=normalized(v,vm,0), an=normalized(a,am,0)
+    let vn=normalized(v,vm,0)
     var video=v + (attention("attn1",vn,vn,c.videoHeadDimension,queryRoPE:"video",keyRoPE:"video",skipMixing:perturbation.skipVideoSelfAttention))*vm[2]
-    var audio=a + (attention("audio_attn1",an,an,c.audioHeadDimension,queryRoPE:"audio",keyRoPE:"audio",skipMixing:perturbation.skipAudioSelfAttention))*am[2]
     video=video + (attention("attn2",normalized(video,vm,6),x["video_text"]!*(1+vp[1])+vp[0],c.videoHeadDimension))*vm[8]
+    func feedForward(_ name:String,_ value:MLXArray) -> MLXArray {
+      let h=linear(name+".proj_in",value)
+      let gelu=0.5*h*(1+tanh(Float(sqrt(2/Double.pi))*(h+0.044715*h*h*h)))
+      return linear(name+".proj_out",gelu)
+    }
+    if perturbation.videoOnly {
+      return ["video":video + feedForward("ff",normalized(video,vm,3))*vm[5],"audio":a]
+    }
+    let am=modulations("audio_modulation","audio_scale_shift_table",9,ad)
+    let ap=modulations("audio_prompt_modulation","audio_prompt_scale_shift_table",2,ad)
+    let an=normalized(a,am,0)
+    var audio=a + (attention("audio_attn1",an,an,c.audioHeadDimension,queryRoPE:"audio",keyRoPE:"audio",skipMixing:perturbation.skipAudioSelfAttention))*am[2]
     audio=audio + (attention("audio_attn2",normalized(audio,am,6),x["audio_text"]!*(1+ap[1])+ap[0],c.audioHeadDimension))*am[8]
     if !perturbation.skipCrossModality {
+      let vc=modulations("video_av_modulation","scale_shift_table_a2v_ca_video",4,vd)
+      let ac=modulations("audio_av_modulation","scale_shift_table_a2v_ca_audio",4,ad)
+      let vg=x["video_av_gate"]! + (parameter("scale_shift_table_a2v_ca_video"))[4]
+      let ag=x["audio_av_gate"]! + (parameter("scale_shift_table_a2v_ca_audio"))[4]
       let sharedVideo=norm(video), sharedAudio=norm(audio)
       video=video + (attention("audio_to_video_attn",sharedVideo*(1+vc[0])+vc[1],sharedAudio*(1+ac[0])+ac[1],c.audioHeadDimension,
         queryRoPE:"video_cross",keyRoPE:"audio_cross"))*vg
       audio=audio + (attention("video_to_audio_attn",sharedAudio*(1+ac[2])+ac[3],sharedVideo*(1+vc[2])+vc[3],c.audioHeadDimension,
         queryRoPE:"audio_cross",keyRoPE:"video_cross"))*ag
-    }
-    func feedForward(_ name:String,_ value:MLXArray) -> MLXArray {
-      let h=linear(name+".proj_in",value)
-      let gelu=0.5*h*(1+tanh(Float(sqrt(2/Double.pi))*(h+0.044715*h*h*h)))
-      return linear(name+".proj_out",gelu)
     }
     video=video + (feedForward("ff",normalized(video,vm,3)))*vm[5]
     audio=audio + (feedForward("audio_ff",normalized(audio,am,3)))*am[5]

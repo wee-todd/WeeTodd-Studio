@@ -8,16 +8,18 @@ public struct MLXMovieMemoryPlan: Sendable {
   public let transformerActivationBytes:Int,videoActivationBytes:Int,textOwnedBufferBytes:Int
   public let activationCeilingBytes:Int
   public let chunks:[MLXMovieUpscalePlan.Chunk]
+  package static func activationCeiling(physicalMemory: UInt64, recommendedWorkingSet: UInt64) throws -> Int {
+    let gib: UInt64 = 1 << 30
+    let envelope = min(physicalMemory / 2, recommendedWorkingSet)
+    let maximumMiB = min(MLXMediaPipeline.maximumVideoActivationMiB, MLXMediaPipeline.maximumTransformerActivationMiB)
+    let ceiling = min(envelope > 4 * gib ? envelope - 4 * gib : 0, UInt64(maximumMiB) << 20)
+    guard ceiling > 0 else { throw LTXError.invalid("Movie stages have no activation allowance after system reserves.") }
+    return Int(ceiling)
+  }
+
   public init(request:MLXMovieUpscaleRequest,cutFrames:[Int]=[],
     physicalMemory:UInt64,recommendedWorkingSet:UInt64) throws {
-    let gib:UInt64=1024*1024*1024
-    let envelope=min(physicalMemory/2,recommendedWorkingSet)
-    let ceiling=min(envelope>4*gib ? envelope-4*gib : 0,
-      UInt64(min(MLXMediaPipeline.maximumVideoActivationMiB,
-        MLXMediaPipeline.maximumTransformerActivationMiB))*1024*1024)
-    guard ceiling>0,ceiling<=UInt64(Int.max) else {
-      throw LTXError.invalid("Movie stages have no activation allowance after system reserves.")
-    }
+    let ceiling = UInt64(try Self.activationCeiling(physicalMemory: physicalMemory, recommendedWorkingSet: recommendedWorkingSet))
     chunks=try request.chunkPlans(cutFrames:cutFrames)
     let largest=chunks.max { $0.paddedFrames<$1.paddedFrames }!
     let local=try MLXMovieUpscalePlan(mode:request.plan.mode,width:request.plan.size.width,
@@ -66,6 +68,6 @@ public struct MLXMovieMemoryPlan: Sendable {
     transformerActivationBytes=transformer;videoActivationBytes=video
     // Text preflight tokenizes the actual prompt and validates its existing plan.
     // This is a bounded allowance, not a claim of exact text memory consumption.
-    textOwnedBufferBytes=Int(min(3*gib,ceiling));activationCeilingBytes=Int(ceiling)
+    textOwnedBufferBytes=Int(min(3 << 30,ceiling));activationCeilingBytes=Int(ceiling)
   }
 }

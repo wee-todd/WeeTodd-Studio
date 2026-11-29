@@ -45,6 +45,8 @@ import MLX
     let root = file.deletingLastPathComponent()
     let s = try Settings(request:request,root:root)
     guard !request.output.isEmpty, !request.output.utf8.contains(0) else { throw BenchmarkError.invalid("Missing output directory.") }
+    guard request.mode != .refineDetails || request.distillLoRA == nil else { throw BenchmarkError.invalid("Refine Details requires its distilled transformer without a distillation LoRA.") }
+    guard request.detailAdapter == nil || request.mode == .refineDetails else { throw BenchmarkError.invalid("detailAdapter requires refine-details mode.") }
     let output = URL(fileURLWithPath:request.output,relativeTo:root).standardizedFileURL
     let fm = FileManager.default, parent = output.deletingLastPathComponent()
     guard !fm.fileExists(atPath:output.path),
@@ -88,9 +90,12 @@ import MLX
         _ = try s.weights()
         _ = try MLXSamplingRunner(configuration:s.config,maximumActivationBytes:s.transformerBudget,
           videoAttentionGroups:s.attentionGroups)
-        if let msr = s.msr {
+        if s.guideLayout != nil {
           let bytes = try MLXAVBlock.estimatedActivationBytes(configuration:s.config,perTokenVideo:true)
-          guard bytes <= s.transformerBudget else { throw BenchmarkError.invalid("MSR per-token modulation needs \(bytes) bytes, exceeding the transformer activation budget.") }
+          guard bytes <= s.transformerBudget else { throw BenchmarkError.invalid("Reference per-token modulation needs \(bytes) bytes, exceeding the transformer activation budget.") }
+        }
+        if let cq = s.cqReceipt { admission["cq"] = cq }
+        if let msr = s.msr {
           _ = try MLXVideoEncoder(checkpoint:s.videoVAE)
           admission["msr"] = msr.receipt
         }
@@ -115,9 +120,18 @@ import MLX
         let applied = try autoreleasepool {
           try sample(video,context:context,seed:recipe.config.seed,output:refined,ffmpeg:mediaTool,settings:s)
         }
-        if let applied { admission["msr"] = applied }
+        admission.merge(applied) { _, verified in verified }
         video = refined
         try fm.removeItem(at:pcm16); try fm.removeItem(at:context)
+      } else if request.mode == .refineDetails {
+        let refined = scratch.appendingPathComponent("refined.safetensors")
+        let details = try autoreleasepool {
+          try runRefineDetails(settings:s, pcm:pcm.url, output:refined, preflight:preflight)
+        }
+        admission["refine_details"] = details
+        admission["seed"] = details["source_seed"]
+        if preflight { try event("preflight",admission); return }
+        video = refined
       } else {
         try event("preflight",admission)
         if preflight { return }

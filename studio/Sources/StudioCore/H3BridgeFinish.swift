@@ -13,8 +13,34 @@ public enum H3BridgeFinishMode: String, Codable, CaseIterable {
   }
 }
 
+public struct H3BridgeFinishEnhancements: Codable, Equatable {
+  public var cqStrength: Double?
+  public var refineDetails: Bool
+
+  public init(cqStrength: Double? = nil, refineDetails: Bool = false) {
+    self.cqStrength = cqStrength
+    self.refineDetails = refineDetails
+  }
+
+  public func label(for mode: H3BridgeFinishMode) -> String {
+    var stages = [mode.label]
+    if let cqStrength { stages.append("CQ Enhancer V2 (\(cqStrength.formatted()))") }
+    if refineDetails { stages.append("Refine Details") }
+    return stages.joined(separator: " + ")
+  }
+
+  func validate(for mode: H3BridgeFinishMode) throws {
+    if let cqStrength {
+      guard mode != .draft, cqStrength.isFinite, cqStrength > 0, cqStrength <= 3 else {
+        throw StudioError.invalid("CQ Enhancer V2 requires three-step or MSR refinement and a strength above 0 and at most 3.")
+      }
+    }
+  }
+}
+
 public enum H3BridgeComponent: String, Codable, CaseIterable {
   case bridge, upscaler, h3VAE, videoVAE, transformer, gemma, audioVAE, distillLoRA, msrAdapter
+  case cqAdapter, detailAdapter, distilledTransformer
 
   public var label: String {
     switch self {
@@ -27,15 +53,23 @@ public enum H3BridgeComponent: String, Codable, CaseIterable {
     case .audioVAE: return "LTX audio VAE"
     case .distillLoRA: return "Rank-450 distillation LoRA"
     case .msrAdapter: return "Licon MSR V2 adapter"
+    case .cqAdapter: return "CQ Enhancer V2 adapter"
+    case .detailAdapter: return "Lightricks Refine Details adapter"
+    case .distilledTransformer: return "LTX 2.5 distilled Q8 pages"
     }
   }
-  public var directory: Bool { [.bridge, .transformer, .gemma].contains(self) }
+  public var directory: Bool { [.bridge, .transformer, .distilledTransformer, .gemma].contains(self) }
 
-  public static func required(for mode: H3BridgeFinishMode, upscale: Bool) -> [Self] {
+  public static func required(for mode: H3BridgeFinishMode, upscale: Bool, enhancements: H3BridgeFinishEnhancements = .init()) -> [Self] {
     var fields: [Self] = [.bridge, .videoVAE]
     if upscale { fields += [.upscaler, .h3VAE] }
     if mode != .draft { fields += [.transformer, .gemma, .audioVAE, .distillLoRA] }
     if mode == .msr { fields.append(.msrAdapter) }
+    if enhancements.cqStrength != nil { fields.append(.cqAdapter) }
+    if enhancements.refineDetails {
+      if mode == .draft { fields.append(.gemma) }
+      fields += [.distilledTransformer, .detailAdapter]
+    }
     return fields
   }
 }
@@ -73,27 +107,45 @@ public struct H3BridgeModels: Codable, Equatable {
       let family = root.lastPathComponent == "WeeTodd" ? root : root.appendingPathComponent("WeeTodd")
       use(.bridge, family.appendingPathComponent("H3-to-LTX-2.5").path)
       use(.upscaler, family.appendingPathComponent("H3-Upscalers/minimax_h3_latent_upscaler_3d_bf16.safetensors").path)
+      let adapters = family.appendingPathComponent("LoRAs/LTX-2.5")
+      use(.cqAdapter, adapters.appendingPathComponent("CQdesign/ltx2.5-CQ-enhancer-lora-V2.safetensors").path)
+      use(.detailAdapter, adapters.appendingPathComponent("Refine-Details/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors").path)
       use(.msrAdapter, family.appendingPathComponent("LoRAs/LTX-2.5/LTX-2.5-Licon-MSR-V2.safetensors").path)
       use(.msrAdapter, family.deletingLastPathComponent().appendingPathComponent("ImgGen/LTX-IC-LoRA/LTX-2.5-Licon-MSR-V2.safetensors").path)
     }
+    var distilledComponents: [String: Any]?
     let files = (try? fm.contentsOfDirectory(at: profiles, includingPropertiesForKeys: nil)) ?? []
     for file in files.filter({ $0.pathExtension == "json" }).sorted(by: { $0.path < $1.path }) {
       let profile = json(file)
       guard profile["engine"] as? String == "ltx25", let components = profile["components"] as? [String: Any] else { continue }
       if let msr = components["msr_lora_path"] as? String, msr.lowercased().contains("msr-v2") { use(.msrAdapter, msr) }
       if let vae = components["video_vae_path"] as? String, vae.lowercased().contains("conv") { use(.videoVAE, vae) }
-      guard let transformer = components["transformer_path"] as? String,
-        URL(fileURLWithPath: transformer).lastPathComponent == "ltx-2.5-22b-dev-transformer-q8-paged" else { continue }
-      use(.transformer, transformer)
+      guard let transformer = components["transformer_path"] as? String else { continue }
+      let root = URL(fileURLWithPath: transformer)
+      switch root.lastPathComponent {
+      case "ltx-2.5-22b-distilled-transformer-q8-paged":
+        use(.distilledTransformer, transformer)
+        if models[.distilledTransformer] == transformer, distilledComponents == nil { distilledComponents = components }
+        continue
+      case "ltx-2.5-22b-dev-transformer-q8-paged":
+        use(.transformer, transformer)
+        use(.distillLoRA, components["distilled_lora_path"] as? String)
+      default: continue
+      }
       use(.gemma, components["text_encoder_path"] as? String)
       use(.audioVAE, components["audio_vae_path"] as? String)
-      use(.distillLoRA, components["distilled_lora_path"] as? String)
     }
+    use(.gemma, distilledComponents?["text_encoder_path"] as? String)
+    use(.audioVAE, distilledComponents?["audio_vae_path"] as? String)
     return models
   }
 }
 
 extension RenderVersion {
+  public var bridgeFinishLabel: String? {
+    bridgeFinishMode.map { (bridgeFinishEnhancements ?? .init()).label(for: $0) }
+  }
+
   /// Collected takes store these two sidecars beside the collected latent manifest.
   public func h3BridgeSourceFile(_ name: String) -> URL {
     let render = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(name)
@@ -128,13 +180,28 @@ public struct H3BridgeFinishPlan {
   public let referenceImage: String? // nil selects frame zero of the saved take
   public let upscaleReference: Bool
   public let strength: Double
+  public let enhancements: H3BridgeFinishEnhancements
+  public var label: String { enhancements.label(for: mode) }
   public init(mode: H3BridgeFinishMode, scale: H3BridgeScale, source: RenderVersion, models: H3BridgeModels,
-    referenceImage: String? = nil, strength: Double = 1, upscaleReference: Bool = false) {
+    referenceImage: String? = nil, strength: Double = 1, upscaleReference: Bool = false,
+    enhancements: H3BridgeFinishEnhancements = .init()) {
     self.mode = mode; self.scale = scale; self.source = source; self.models = models
     self.referenceImage = referenceImage; self.strength = strength; self.upscaleReference = upscaleReference
+    self.enhancements = enhancements
+  }
+
+  public func version(movie: URL, duration: Double) -> RenderVersion {
+    var version = RenderVersion(path: movie.path, seed: source.seed, prompt: source.prompt,
+      recipePath: movie.deletingLastPathComponent().appendingPathComponent("receipt.json").path,
+      usableSourceIn: source.usableSourceIn, usableDuration: source.usableDuration ?? duration)
+    version.bridgeSourceVersionID = source.id
+    version.bridgeFinishMode = mode
+    version.bridgeFinishEnhancements = enhancements
+    return version
   }
 
   func finishRequest(reference: URL?, ffmpeg: URL) throws -> [String: Any] {
+    try enhancements.validate(for: mode)
     var request: [String: Any] = ["mode": mode == .draft ? "decode" : "refine",
       "output": "finish", "latent": "converted.safetensors", "sourcePCM": "source.wav",
       "videoVAE": models[.videoVAE], "ffmpeg": ffmpeg.path]
@@ -147,7 +214,20 @@ public struct H3BridgeFinishPlan {
       guard let reference, strength > 0 && strength <= 3 else { throw StudioError.invalid("Select an MSR V2 image and an adapter strength above 0 and at most 3.") }
       request["msr"] = ["image": reference.path, "adapter": models[.msrAdapter], "strength": strength] as [String: Any]
     }
+    if let strength = enhancements.cqStrength {
+      request["cq"] = ["adapter": models[.cqAdapter], "strength": strength] as [String: Any]
+    }
     return request
+  }
+
+  func detailRequest(ffmpeg: URL) -> [String: Any] {
+    let distilled = URL(fileURLWithPath: models[.distilledTransformer])
+    return ["mode": "refine-details", "output": "refine-details",
+      "latent": mode == .draft ? "converted.safetensors" : "finish/refined.safetensors",
+      "sourcePCM": "source.wav", "sourceRecipe": "studio-recipe.json", "ffmpeg": ffmpeg.path,
+      "videoVAE": models[.videoVAE], "gemma": models[.gemma],
+      "transformer": distilled.path, "connector": distilled.appendingPathComponent("pages/fixed.safetensors").path,
+      "detailAdapter": models[.detailAdapter]]
   }
 
   public func run(directory: URL, worker: URL, finisher: URL, ffmpeg: URL,
@@ -159,10 +239,23 @@ public struct H3BridgeFinishPlan {
     for executable in [worker, finisher, ffmpeg] where !fm.isExecutableFile(atPath: executable.path) {
       throw StudioError.invalid("Missing executable \(executable.lastPathComponent). Check the Studio installation and FFmpeg settings.")
     }
-    for field in H3BridgeComponent.required(for: mode, upscale: scale != .source) {
+    try enhancements.validate(for: mode)
+    for field in H3BridgeComponent.required(for: mode, upscale: scale != .source, enhancements: enhancements) {
       let path = models[field]; var isDirectory: ObjCBool = false
-      guard path.hasPrefix("/"), fm.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue == field.directory else {
+      guard path.hasPrefix("/"), fm.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue == field.directory, fm.isReadableFile(atPath: path) else {
         throw StudioError.invalid("Link \(field.label) under Model files.")
+      }
+    }
+    if enhancements.refineDetails {
+      let root = URL(fileURLWithPath: models[.distilledTransformer])
+      let manifest = root.appendingPathComponent("paged_manifest.json")
+      struct Pages: Decodable { let source: String, format: String }
+      guard let bytes = try? manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= 1 << 20,
+        let data = try? Data(contentsOf: manifest), let pages = try? JSONDecoder().decode(Pages.self, from: data),
+        pages.format == "weetodd-ltx25-transformer-paged-q8-v1",
+        pages.source == "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+        fm.isReadableFile(atPath: root.appendingPathComponent("pages/fixed.safetensors").path) else {
+        throw StudioError.invalid("Link the unmerged LTX 2.5 distilled Q8 pages and their fixed connector for Refine Details.")
       }
     }
     var relayDirectory: URL?
@@ -188,7 +281,7 @@ public struct H3BridgeFinishPlan {
     let pcm = source.h3BridgeSourceFile("audio.wav")
     guard fm.isReadableFile(atPath: pcm.path) else { throw StudioError.invalid("The original H3 audio.wav is missing from this saved take.") }
     try fm.copyItem(at: pcm, to: directory.appendingPathComponent("source.wav"))
-    if mode != .draft { try fm.copyItem(at: source.h3BridgeSourceFile("studio-recipe.json"), to: directory.appendingPathComponent("studio-recipe.json")) }
+    if mode != .draft || enhancements.refineDetails { try fm.copyItem(at: source.h3BridgeSourceFile("studio-recipe.json"), to: directory.appendingPathComponent("studio-recipe.json")) }
     var reference: URL?
     if mode == .msr {
       if let referenceImage {
@@ -208,9 +301,7 @@ public struct H3BridgeFinishPlan {
         "relay-reference", "Upscaling the MSR reference with RelayVSR")
       reference = prepared
     }
-    let job = directory.appendingPathComponent("finish.json")
     let request = try finishRequest(reference: reference, ffmpeg: ffmpeg)
-    try JSONSerialization.data(withJSONObject: request, options: [.prettyPrinted, .sortedKeys]).write(to: job, options: .withoutOverwriting)
     var input = artifact.manifest
     let size = ["--width", String(canvas.width), "--height", String(canvas.height)]
     if scale != .source {
@@ -221,10 +312,30 @@ public struct H3BridgeFinishPlan {
     }
     try run(worker, ["convert-ltx-latent", "--input", input, "--model", models[.bridge], "--frames", String(artifact.generatedFrames)]
       + size + ["--output", directory.appendingPathComponent("converted.safetensors").path], "convert", "Converting the H3 latent")
-    try run(finisher, [job.path], "finish", mode.label)
+    func finish(_ request: [String: Any], stage: String, label: String) throws -> URL {
+      let job = directory.appendingPathComponent(stage + ".json")
+      try JSONSerialization.data(withJSONObject: request, options: [.prettyPrinted, .sortedKeys]).write(to: job, options: .withoutOverwriting)
+      try run(finisher, [job.path], stage, label)
+      let output = directory.appendingPathComponent(stage), receipt = output.appendingPathComponent("receipt.json")
+      guard let data = try? Data(contentsOf: receipt),
+        let recorded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        let recordedRequest = recorded["request"] as? NSDictionary, recordedRequest.isEqual(to: request),
+        recorded["mode"] as? String == request["mode"] as? String else {
+        throw StudioError.invalid("The \(label) receipt does not match the saved request. Inspect \(receipt.path).")
+      }
+      return output
+    }
+    let refinementLabel = H3BridgeFinishEnhancements(cqStrength: enhancements.cqStrength).label(for: mode)
+    var output = try finish(request, stage: "finish", label: refinementLabel)
+    if enhancements.refineDetails {
+      try cancellation.check()
+      output = try finish(detailRequest(ffmpeg: ffmpeg), stage: "refine-details", label: "Refine Details")
+    }
     try verifyPresentationAudio(source: directory.appendingPathComponent("source.wav"),
-      rendered: directory.appendingPathComponent("finish/presentation.wav"), frames: artifact.generatedFrames)
-    return directory.appendingPathComponent("finish/render.mp4")
+      rendered: output.appendingPathComponent("presentation.wav"), frames: artifact.generatedFrames)
+    let movie = output.appendingPathComponent("render.mp4")
+    guard fm.isReadableFile(atPath: movie.path) else { throw StudioError.invalid("Missing finished movie at \(movie.path).") }
+    return movie
   }
 
   /// The lossless presentation sidecar must be precisely the audible interval of the source H3 WAV.

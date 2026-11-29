@@ -370,6 +370,13 @@ H3 latent and decodes it with the LTX Conv VAE. **Three-step refinement** uses t
 prompt, seed and audio for three joint LTX updates. **MSR refinement** also conditions on one
 visual subject using Licon MSR V2. Use the first frame of the original take or choose a reference
 image. **Upscale reference with RelayVSR 2×** prepares that image before LTX conditioning.
+**Apply CQ Enhancer V2 during refinement** adds an aligned video guide and the CQ adapter to the
+three-step or MSR pass. Its strength starts at 0.5. **Run Lightricks Refine Details as a final pass**
+uses the official adapter with the distilled Q8 transformer on the converted draft or the refined
+latent. It keeps the selected canvas. When both options are on, CQ runs first and Refine Details
+processes that result. Both options start off. The version label records which finishes ran, and
+its receipt identifies the worker request for the published movie.
+
 The canvas picker offers source size and admitted learned H3 upscale sizes. **Model files** shows
 the installed paths and lets you link individual components. The finished movie keeps the H3
 frame count, 24 FPS cadence and original dialogue. Select the new version to use it in the cut.

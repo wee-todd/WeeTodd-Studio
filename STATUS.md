@@ -1,5 +1,34 @@
 # WeeTodd Studio implementation status
 
+## November 29 optional detail LoRAs for H3 dialogue
+
+The saved-take LTX sheet offers two independent detail controls. CQ Enhancer V2 conditions
+the existing three-step finish on the complete converted H3 video. MSR can add the
+speaker’s portrait to the same pass. Lightricks Refine Details takes a completed video
+latent and runs eight Euler updates on the distilled LTX 2.5 model. Each update blends
+overlapping tiles on one shared canvas. It can follow a bridge draft or a refinement.
+The source H3 soundtrack supplies the delivered dialogue in every mode.
+[Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25) · [Worker recipes](benchmarks/h3_ltx_bridge/README.md#detail-adapters-on-a-saved-h3-take)
+
+On the 124-frame blue-cup take at seed 42817, adding CQ at 0.5 to RelayVSR + MSR 0.5
+raised mean time-matched SFace cosine from **0.8510 to 0.9290**. Mouth opening followed
+the original performance more closely during the line (correlation **0.783 to 0.963**).
+Fixed-portrait cosine fell from 0.7559 to 0.7481 and eye/brow gradient energy fell 22%.
+Direct finishing took **677.4 s** with CQ and **287.6 s** for the control, on a 256 GiB M3 Ultra.
+The CQ process peaked at **19.43 GiB** of physical footprint. Reopening the saved Studio
+take in an isolated signed release reproduced all 124 decoded frames, compressed video and
+audio streams, and all 165,333 stereo PCM sample pairs. That full job took **692.3 s**
+including reference preparation, spatial upscale and conversion.
+
+Applying Refine Details to the completed control took another **1,739.7 s**, or
+**2,027.3 s** including the control. The detail process peaked at **10.90 GiB**. Across
+the same frames it gave 0.7524 fixed-portrait cosine, 0.8401 time-matched cosine and
+0.828 mouth correlation. High-frequency edge energy (face Laplacian RMS) increased
+14.5%. At 3.17 s both the control and Refine Details show a wider mouth than H3. CQ
+preserves the smaller opening, with softer teeth later in the line. Both candidates
+kept the seven-word recording and all 124 frames. These results cover one speaker,
+line, seed and canvas. The detail adapters were evaluated independently.
+
 ## November 29 H3 dialogue finishing with a speaker reference
 
 Studio offers **Bridge draft**, **Three-step refinement** and **MSR refinement** on a saved

@@ -66,6 +66,25 @@ final class H3LTXFinishTests: XCTestCase {
     }
   }
 
+  func testCQRequiresVerifiedVideoV2WeightsAndRefineMode() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("wrong checkpoint".utf8).write(to: root.appendingPathComponent("candidate"))
+    func request(_ mode: String, strength: Double) throws -> Request {
+      let spec: [String: Any] = ["mode": mode, "videoVAE":"vae", "output":"out",
+        "cq": ["adapter":"candidate", "strength":strength]]
+      return try JSONDecoder().decode(Request.self, from: JSONSerialization.data(withJSONObject: spec))
+    }
+    for mode in ["decode", "encode-rgb", "refine-details"] {
+      XCTAssertThrowsError(try request(mode, strength: 0.5).cqEnhancer(at: root))
+    }
+    for strength in [-0.1, 0, 4] {
+      XCTAssertThrowsError(try request("refine", strength: strength).cqEnhancer(at: root))
+    }
+    XCTAssertThrowsError(try request("refine", strength: 0.5).cqEnhancer(at: root))
+  }
+
   func testPublishingPreflightRequiresExactEncoderNamesAndSuccessfulDiscovery() throws {
     let list = " V.S..D ffv1 FFmpeg video codec 1\n V....D libx264 H.264\n A....D aac AAC\n A..... pcm_f32le PCM"
     XCTAssertNoThrow(try BridgeBenchmark.requirePublishingEncoders(list))

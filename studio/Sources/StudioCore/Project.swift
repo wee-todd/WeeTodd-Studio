@@ -162,6 +162,7 @@ public struct RenderVersion: Codable, Identifiable, Equatable {
   public var continuationArtifact: ContinuationArtifact?
   public var jointLatentArtifact:H3JointLatentArtifact?
   public var bridgeFinishMode: H3BridgeFinishMode?
+  public var bridgeFinishEnhancements: H3BridgeFinishEnhancements?
   public var bridgeSourceVersionID: UUID?
   public var processingLineage: VideoProcessingLineage?
   /// All member takes point into one movie and must be activated together.

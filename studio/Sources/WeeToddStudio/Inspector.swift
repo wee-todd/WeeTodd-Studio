@@ -313,7 +313,7 @@ struct ClipInspector: View {
               HStack {
                 Image(systemName: "play.rectangle")
                 Text(v.created, style: .time)
-                if let mode = v.bridgeFinishMode { Text(mode.label).foregroundStyle(.secondary) }
+                if let finish = v.bridgeFinishLabel { Text(finish).foregroundStyle(.secondary) }
                 else if let lineage = v.processingLineage {
                   Text(lineage.label).foregroundStyle(.secondary)
                 } else if clip.videoProcessing != nil { Text("Original").foregroundStyle(.secondary) }

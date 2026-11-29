@@ -112,9 +112,9 @@ public final class MLXDenoiser {
     let preparation:Preparation?
     let videoMask=videoDenoiseMask?.count == configuration.videoTokens && videoDenoiseMask?.allSatisfy({ $0 == 1 }) == true ? nil : videoDenoiseMask
     let audioMask=audioDenoiseMask?.count == configuration.audioTokens && audioDenoiseMask?.allSatisfy({ $0 == 1 }) == true ? nil : audioDenoiseMask
-    if videoMask != nil || audioMask != nil {
+    if videoMask != nil || audioMask != nil || perturbation.videoOnly {
       preparation=try prepare(snapshot,sigmas:[sigma],videoDenoiseMask:videoMask,audioDenoiseMask:audioMask,
-        weights:fixedWeights,adapters:fixedAdapters,progress:progress)
+        frozenAudio:perturbation.videoOnly,videoOnly:perturbation.videoOnly,weights:fixedWeights,adapters:fixedAdapters,progress:progress)
     } else { preparation=nil }
     return try evaluatePrepared(snapshot,sigma:sigma,preparation:preparation,fixedWeights:fixedWeights,blockWeights:blockWeights,
       fixedAdapters:fixedAdapters,blockAdapters:blockAdapters,progress:progress,perturbation:perturbation)
@@ -196,6 +196,11 @@ public final class MLXDenoiser {
       }
     }
     for (name,prefix) in [("video",""),("audio","audio_")] {
+      if name == "audio" && perturbation.videoOnly {
+        prepared["audio"]=MLXArray.zeros([configuration.audioTokens,configuration.audioDimension])
+        prepared["audio_text"]=current["audio_text"]!
+        continue
+      }
       let rounded=current[name+"_latent"]!.asType(.bfloat16).asType(.float32)
       var projection=try linear(prefix+"patchify_proj",rounded,weights:fixedWeights,adapters:fixedAdapters)
       if name == "video" && (keyframeMarkerRows > 0 || leadingKeyframeMarkerRows > 0) {
@@ -221,6 +226,7 @@ public final class MLXDenoiser {
     try report("transformer_released",blockCount)
     var output:[String:MLXArray]=[:]
     for (name,prefix) in [("video",""),("audio","audio_")] {
+      if name == "audio" && perturbation.videoOnly { continue }
       let key=prefix+"scale_shift_table"
       let table=try parameter(key,weights:fixedWeights)
       let shift=table[0]+embedded[name]!, scale=table[1]+embedded[name]!
@@ -233,7 +239,7 @@ public final class MLXDenoiser {
   }
 
   func prepare(_ inputs:[String:MLXArray],sigmas:[Float],videoDenoiseMask:[Float]?=nil,audioDenoiseMask:[Float]?=nil,
-    frozenAudio:Bool=false,rawGlobalTimesteps:Bool=false,weights:FixedProvider,adapters:FixedAdapters,
+    frozenAudio:Bool=false,videoOnly:Bool=false,rawGlobalTimesteps:Bool=false,weights:FixedProvider,adapters:FixedAdapters,
     progress:(Progress) throws -> Void) throws -> Preparation {
     guard !active, (1...256).contains(sigmas.count) else { throw LTXError.invalid("Invalid or active denoising session.") }
     for sigma in sigmas { _ = try DenoiserMath.timestep(sigma) }
@@ -293,6 +299,13 @@ public final class MLXDenoiser {
     var referenceModulations:[UInt32:[String:MLXArray]]=[:],referenceEmbeddings:[UInt32:MLXArray]=[:]
     var referenceAudioEmbeddings:[UInt32:MLXArray]=[:]
     for head in heads {
+      if videoOnly && head.input != "video_modulation" && head.input != "video_prompt_modulation" {
+        // The shared block input layout still has AV fields. Its video-only
+        // graph never reads these values or loads their trained projections.
+        let unused=MLXArray.zeros([1,head.dimension*head.parameters])
+        for sigma in uniqueSigmas { modulations[sigma.bitPattern,default:[:]][head.input]=unused }
+        continue
+      }
       let output=try adaptive(head,time:time,weights:weights,adapters:adapters)
       for (index,sigma) in uniqueSigmas.enumerated() {
         let routed=frozenAudio && ["audio_prompt_modulation","video_av_modulation","video_av_gate"].contains(head.input)

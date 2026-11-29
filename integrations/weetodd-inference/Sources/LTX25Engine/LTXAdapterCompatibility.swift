@@ -77,6 +77,7 @@ public enum LTXAdapterCompatibility {
   /// Motion Track and CrossView use rank 32 but different trained spatial grids.
   /// Complete projection signatures admit metadata-poor CrossView checkpoints.
   public static func icControlPlan(file: SafeTensorFile, strength: Float, family: String) throws -> LoRAPlan {
+    if family == "refine_details" { return try refineDetailsPlan(file: file, strength: strength) }
     if family == "ingredients_reference_sheet" { return try ingredientsPlan(file:file,strength:strength) }
     if family == "union_control" { return try unionControlPlan(file:file,strength:strength) }
     guard ["motion_track","crossview_warp"].contains(family),

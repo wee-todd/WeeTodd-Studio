@@ -27,11 +27,19 @@ private struct H3BridgeFinishView: View {
   @State private var image = ""
   @State private var upscaleReference = false
   @State private var strength = 1.0
+  @State private var useCQ = false
+  @State private var cqStrength = 0.5
+  @State private var refineDetails = false
   @State private var discovered = H3BridgeModels()
   @State private var overrides = H3BridgeModels()
   @State private var ready = false
 
-  private var fields: [H3BridgeComponent] { H3BridgeComponent.required(for: mode, upscale: scale != .source) }
+  private var enhancements: H3BridgeFinishEnhancements {
+    .init(cqStrength: mode != .draft && useCQ ? cqStrength : nil, refineDetails: refineDetails)
+  }
+  private var fields: [H3BridgeComponent] {
+    H3BridgeComponent.required(for: mode, upscale: scale != .source, enhancements: enhancements)
+  }
   private func path(_ field: H3BridgeComponent) -> String {
     overrides[field].isEmpty ? discovered[field] : overrides[field]
   }
@@ -70,6 +78,21 @@ private struct H3BridgeFinishView: View {
           Text(strength, format: .number.precision(.fractionLength(2)))
         }
       }
+      if mode != .draft {
+        Toggle("Apply CQ Enhancer V2 during refinement", isOn: $useCQ)
+        if useCQ {
+          HStack {
+            Text("CQ strength")
+            Slider(value: $cqStrength, in: 0.05...3, step: 0.05)
+            Text(cqStrength, format: .number.precision(.fractionLength(2)))
+          }
+        }
+      }
+      Toggle("Run Lightricks Refine Details as a final pass", isOn: $refineDetails)
+      if refineDetails {
+        Text("Use the distilled LTX model at the selected canvas and keep the H3 dialogue.")
+          .font(.callout).foregroundStyle(.secondary)
+      }
       DisclosureGroup("Model files") {
         ScrollView {
           ForEach(fields, id: \.self) { field in
@@ -88,7 +111,8 @@ private struct H3BridgeFinishView: View {
           var models = discovered
           for field in fields { models[field] = path(field) }
           store.runH3BridgeFinish(clip: clip, plan: .init(mode: mode, scale: scale, source: source, models: models,
-            referenceImage: useFirstFrame ? nil : image, strength: strength, upscaleReference: mode == .msr && upscaleReference), overrides: overrides)
+            referenceImage: useFirstFrame ? nil : image, strength: strength, upscaleReference: mode == .msr && upscaleReference,
+            enhancements: enhancements), overrides: overrides)
           close()
         }.buttonStyle(.borderedProminent)
           .disabled(!ready || store.operationBusy || fields.contains(where: { path($0).isEmpty }) || (mode == .msr && !useFirstFrame && image.isEmpty))

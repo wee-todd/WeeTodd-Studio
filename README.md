@@ -1007,7 +1007,9 @@ Ripple stays experimental.
 For a saved H3 take, open **Versions → Finish with LTX 2.5…**. Choose **Bridge draft** for
 a quick decode, **Three-step refinement** for more detail, or **MSR refinement** to guide the
 speaker’s appearance with one image. RelayVSR can prepare that image at 2× before MSR encoding.
-All three finishes keep the H3 soundtrack. [Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
+CQ Enhancer V2 can add frame-aligned video guidance during refinement. Lightricks Refine
+Details can run afterward on the saved video latent. Both are optional and keep the H3
+soundtrack. [Studio controls](studio/README.md#finish-a-saved-h3-take-in-ltx-25)
 · [Native commands and benchmark](benchmarks/h3_ltx_bridge/README.md)
 
 <details>

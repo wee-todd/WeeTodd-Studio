@@ -22,6 +22,26 @@ final class MLXMSRLayoutTests:XCTestCase {
     }))
   }
 
+  func testCQMovieGuideIsAlignedFrozenAndSeparatedFromTheMSRSubject() throws {
+    let target = try AVGeometry(width: 64, height: 64, frames: 17, fps: 24)
+    let portrait = try AVGeometry(width: 64, height: 64, frames: 33, fps: 24)
+    let subject = try MLXMSRLayout(target: target, groups: [.init(geometry: portrait, strength: 1, attentionStrength: 1)])
+    let layout = try MLXMSRLayout.withSourceVideo(target: target, subject: subject)
+    let n = target.videoTokens, p = portrait.videoTokens
+    XCTAssertEqual(layout.groupRows, [n, p, n])
+    XCTAssertEqual(Array(layout.positions.suffix(n * 3)), target.videoPositions)
+    XCTAssertEqual(Array(layout.positions.prefix((n+p)*3)), subject.positions)
+    let inputs = try layout.prepare(generated: .ones([n,128]), references: [.ones([p,128])*2,.ones([n,128])*3])
+    XCTAssertEqual(inputs.condition.mask, [Float](repeating: 1, count: n) + [Float](repeating: 0, count: p+n))
+    XCTAssertEqual(inputs.attentionTemplates[0].asArray(Float.self), [Float](repeating: 1, count: n+p+n))
+    XCTAssertEqual(inputs.attentionTemplates[1, n+p].item(Float.self), 0)
+    XCTAssertEqual(inputs.attentionTemplates[2, n].item(Float.self), 0)
+    XCTAssertEqual(inputs.condition.clean[n+p, 0].item(Float.self), 3)
+    let onlyMovie = try MLXMSRLayout.withSourceVideo(target: target, subject: nil)
+    XCTAssertEqual(onlyMovie.groupRows, [n, n])
+    XCTAssertEqual(onlyMovie.positions, target.videoPositions + target.videoPositions)
+  }
+
   func testTwoReferencesKeepOrderNegativeTimesAndCompactAttention() throws {
     let target=try AVGeometry(width:64,height:64,frames:17,fps:24)
     let first=try AVGeometry(width:64,height:64,frames:25,fps:24)

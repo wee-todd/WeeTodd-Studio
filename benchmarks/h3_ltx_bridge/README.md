@@ -65,3 +65,35 @@ swift build --build-system native --package-path "$pkg" -c release --product Wee
 The PNG is twice the input dimensions. MSR fits it onto the same conditioning canvas as the original. The reference preparation uses four [RelayVSR](../../integrations/weetodd-mlx/RELAYVSR.md) steps with seed 42 and detail gain 1. The video keeps its saved H3 seed.
 
 The [JR adapter and timing contract](https://github.com/Goldlionren/ComfyUI_JR_MiniMaxH3Node/blob/cf8a27ac1b2a433c80a825e35dedde676e91122b/utils/h3_ltx_bridge.py) retains the source timeline. The [Spark checkpoint configuration](https://github.com/NVlabs/Sana/blob/144085566a866f9784f3798d4c8d1603f3adbccf/models/minimax_h3/Sol-H3-Spark/configs/checkpoints.json) identifies the original development transformer and rank-450 distillation adapter.
+
+## Detail adapters on a saved H3 take
+
+To run CQ Enhancer V2 during the three-step development-model finish, add the following field
+to a `refine` request. It works with or without the existing `msr` portrait field.
+
+```json
+"cq": {
+  "adapter": "models/ltx2.5-CQ-enhancer-lora-V2.safetensors",
+  "strength": 0.5
+}
+```
+
+The worker verifies the video V2 checkpoint, appends the clean converted H3 video as a
+frame-aligned guide, and applies CQ in all three updates. With MSR enabled, the target
+attends to both the video guide and the portrait. The receipt records their token counts
+and checks that both guides remain frozen. This Studio recipe uses the saved H3 cadence,
+prompt and seed. The publisher’s standalone V2 example uses CQ at 1.0, the distillation
+adapter at 0.5, eight Euler ancestral updates, empty text and a 30 fps input setting.
+Studio integrates CQ into its three-step dialogue finish so the original performance and
+MSR control can be compared at 24 fps. [CQ Enhancer V2 workflow](https://huggingface.co/CQdesign/LTX-2.5-CQ-Video-and-Image-Enhancer-LoRAs/tree/069f17ab28a04acb556063e9c6fa055440bade9d/Workflow)
+
+To try Lightricks Refine Details independently, submit a second request with
+`mode` set to `refine-details`. Use the preceding finish’s `refined.safetensors` as
+`latent` or the normalized `converted.safetensors` for a bridge draft. Set
+`detailAdapter` to the published `ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors`,
+`transformer` to the **distilled** LTX-2.5 Q8 page directory, and `connector` to its
+`pages/fixed.safetensors`. Supply the original `sourceRecipe` and `sourcePCM`, the video VAE,
+Gemma, FFmpeg and a new output directory. The soundtrack comes directly from the H3 recording. Leave CQ, MSR and the development-model
+distillation adapter out of this second request. The source video latent already contains
+the first finish. Run `WeeToddH3LTXFinish --preflight` on each request before rendering.
+[Lightricks Refine Details](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Refine-Details/tree/92ff73686c0d6c69a7202caad7e22d1aaa309b9d)

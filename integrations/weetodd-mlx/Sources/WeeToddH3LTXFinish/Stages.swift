@@ -4,6 +4,7 @@ import InferenceMedia
 import LTX25Engine
 import LTX25MLX
 import LTX25Video
+import Metal
 import MLX
 import TensorIO
 
@@ -34,9 +35,22 @@ struct Settings {
     var videoShape: [Int] { bridge.shape }
     let config: AVBlockConfiguration
     let msr: BridgeMSR?
-    var attention: String { msr == nil ? "dense-mlx-sdpa" : "msr-grouped-mlx-sdpa" }
-    var attentionGroups: [Int] { msr?.guide.layout.groupRows ?? [] }
-    let transformerBudget = 16 << 30, rgbBudget = 64 << 30, decodeBudget = 32 << 30
+    let cq: LoRAAdapter?
+    let guideLayout: MLXMSRLayout?
+    var attention: String {
+        if cq != nil { return "video-guide-grouped-mlx-sdpa" }
+        return msr == nil ? "dense-mlx-sdpa" : "msr-grouped-mlx-sdpa"
+    }
+    var attentionGroups: [Int] { guideLayout?.groupRows ?? [] }
+    var cqReceipt: [String: Any]? {
+        guard let cq else { return nil }
+        return ["adapter": cq.path, "adapter_sha256": Request.CQ.sha256, "adapter_strength": cq.strength,
+                "guide": "converted_h3_video", "guide_tokens": geometry.videoTokens,
+                "reference_downscale_factor": 1, "reference_denoise_mask": 0,
+                "attention_group_rows": attentionGroups]
+    }
+    let transformerBudget: Int
+    let rgbBudget = 64 << 30, decodeBudget = 32 << 30
     let sigmas = [0.909375, 0.725, 0.421875, 0]
 
     init(request: Request, root: URL) throws {
@@ -45,7 +59,16 @@ struct Settings {
         bridge = try request.geometry(at: root)
         videoVAE = try request.resolve(request.videoVAE, relativeTo: root, name: "videoVAE")
         msr = try request.subject(at: root, target: bridge.model, maximumOwnedBufferBytes: rgbBudget)
-        config = try AVBlockConfiguration(videoTokens: msr?.guide.layout.videoTokens ?? bridge.model.videoTokens,
+        cq = try request.cqEnhancer(at: root)
+        if cq != nil {
+            guideLayout = try .withSourceVideo(target: bridge.model, subject: msr?.guide.layout)
+            transformerBudget = try MLXMovieMemoryPlan.activationCeiling(physicalMemory: ProcessInfo.processInfo.physicalMemory,
+                recommendedWorkingSet: MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0)
+        } else {
+            guideLayout = msr?.guide.layout
+            transformerBudget = 16 << 30
+        }
+        config = try AVBlockConfiguration(videoTokens: guideLayout?.videoTokens ?? bridge.model.videoTokens,
             audioTokens: bridge.model.audioFrames, textTokens: 1024)
     }
 
@@ -77,6 +100,7 @@ struct Settings {
             try LTXAdapterCompatibility.validateMSRAudioMetadata(file.metadata)
             adapters.append(LoRAAdapter(path: msr.adapter.path, strength: msr.strength))
         }
+        if let cq { adapters.append(cq) }
         let weights = try MLXDenoiserWeights(root: model, configuration: config,
             adapters: adapters, msrAdapterPath: msr?.adapter.path, maximumActivationBytes: transformerBudget)
         guard weights.sourceCheckpoint == "ltx-2.5-22b-dev-transformer-bf16.safetensors" else {
@@ -179,7 +203,7 @@ func bridgeNoisedTargets(video: MLXArray, audio: MLXArray, seed: UInt64, sigma: 
     return (noised(video, videoKey), noised(audio, audioKey))
 }
 
-func sample(_ latent: URL, context: URL, seed: UInt64, output: URL, ffmpeg: URL, settings s: Settings) throws -> [String: Any]? {
+func sample(_ latent: URL, context: URL, seed: UInt64, output: URL, ffmpeg: URL, settings s: Settings) throws -> [String: Any] {
     let g = s.geometry
     let cleanVideo = try tensor(latent, key: "video", expected: s.videoShape).reshaped([g.videoTokens,128])
     let ctx = try loadArrays(url: context)
@@ -193,20 +217,27 @@ func sample(_ latent: URL, context: URL, seed: UInt64, output: URL, ffmpeg: URL,
         "video_text": videoText, "audio_text": audioText,
         "audio_positions": MLXArray(g.audioPositions, [g.audioFrames,1])]
     var videoCondition: MLXVideoDenoiseCondition?
-    if let msr = s.msr {
-        let reference = try autoreleasepool {
-            try msr.guide.encode(adapter: msr.adapter, checkpoint: s.videoVAE, ffmpeg: ffmpeg,
-                directory: output.deletingLastPathComponent()) { completed, total in
-                    try event("msr_reference_encode", ["completed": completed, "total": total])
-                }
+    if let layout = s.guideLayout {
+        var references = [MLXArray]()
+        if let msr = s.msr {
+            let subject = try autoreleasepool {
+                try msr.guide.encode(adapter: msr.adapter, checkpoint: s.videoVAE, ffmpeg: ffmpeg,
+                    directory: output.deletingLastPathComponent()) { completed, total in
+                        try event("msr_reference_encode", ["completed": completed, "total": total])
+                    }
+            }
+            references.append(subject)
+            try event("msr_reference_ready", msr.receipt)
         }
-        let layout = msr.guide.layout
-        let prepared = try layout.prepare(generated: targets.video, references: [reference])
+        if let cq = s.cqReceipt {
+            references.append(cleanVideo)
+            try event("cq_source_guide_ready", cq)
+        }
+        let prepared = try layout.prepare(generated: targets.video, references: references)
         inputs["video_latent"] = prepared.latent
         inputs["video_attention_templates"] = prepared.attentionTemplates
         inputs["video_positions"] = MLXArray(layout.positions, [layout.videoTokens,3])
         videoCondition = prepared.condition
-        try event("msr_reference_ready", msr.receipt)
     } else {
         inputs["video_positions"] = MLXArray(g.videoPositions, [g.videoTokens,3])
     }
@@ -230,18 +261,25 @@ func sample(_ latent: URL, context: URL, seed: UInt64, output: URL, ffmpeg: URL,
         })
     guard evaluations == 3, let video = result["video"], let audio = result["audio"],
           audio.shape == cleanAudio.shape, video.shape == [s.config.videoTokens,128] else { throw BenchmarkError.invalid("Incomplete joint trajectory") }
-    var applied: [String: Any]?
-    if let msr = s.msr, let videoCondition {
-        let referenceRows = g.videoTokens..<s.config.videoTokens
-        let error = MLX.abs(video[referenceRows] - videoCondition.clean[referenceRows]).max().item(Float.self)
-        guard error == 0 else { throw BenchmarkError.invalid("The terminal MSR subject tokens differ from their clean VAE and slot conditioning.") }
-        var receipt = msr.receipt
-        receipt["applied_steps"] = evaluations
-        receipt["encoded_reference_tokens"] = referenceRows.count
-        receipt["terminal_reference_max_abs_error"] = error
-        applied = receipt
+    var applied = [String: Any]()
+    if let videoCondition {
+        var offset = g.videoTokens
+        func verifiedGuide(_ initial: [String: Any], count: Int) throws -> [String: Any] {
+            let rows = offset..<(offset + count)
+            let error = MLX.abs(video[rows] - videoCondition.clean[rows]).max().item(Float.self)
+            guard error == 0 else { throw BenchmarkError.invalid("A frozen reference changed during refinement.") }
+            offset += count
+            return initial.merging(["applied_steps": evaluations, "encoded_reference_tokens": count,
+                "terminal_reference_max_abs_error": error, "attention_group_rows": s.attentionGroups]) { _, new in new }
+        }
+        if let msr = s.msr {
+            applied["msr"] = try verifiedGuide(msr.receipt, count: msr.guide.geometry.videoTokens)
+        }
+        if let cq = s.cqReceipt {
+            applied["cq"] = try verifiedGuide(cq, count: g.videoTokens)
+        }
     }
-    let targetVideo = s.msr == nil ? video : video[0..<g.videoTokens]
+    let targetVideo = s.guideLayout == nil ? video : video[0..<g.videoTokens]
     try saveResult(["video": targetVideo.reshaped(s.videoShape), "audio": audio], at: output, metadata: s.bridge.metadata)
     return applied
 }

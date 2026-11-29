@@ -47,23 +47,19 @@ import StudioCore
           throw StudioError.invalid("The finished movie dimensions, cadence or duration differ from the saved H3 timeline. Inspect \(movie.path).")
         }
         try Task.checkCancellation()
-        let receipt = movie.deletingLastPathComponent().appendingPathComponent("receipt.json")
+        let version = plan.version(movie: movie, duration: duration)
         guard session == documentSessionID, projectID == project.id, project.clips.first(where: { $0.id == clip.id }) == clip else {
           notice = "The destination changed. The finished version is saved at " + movie.path; return
         }
         change { project in
           guard let i = project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
-          var version = RenderVersion(path: movie.path, seed: plan.source.seed, prompt: plan.source.prompt,
-            recipePath: receipt.path, usableSourceIn: plan.source.usableSourceIn, usableDuration: plan.source.usableDuration ?? duration)
-          version.bridgeFinishMode = plan.mode
-          version.bridgeSourceVersionID = plan.source.id
           project.clips[i].versions.append(version)
-          var asset = MediaAsset(name: clip.name + " · " + plan.mode.label, kind: .video, path: movie.path, scope: .clip, owner: clip.id)
+          var asset = MediaAsset(name: clip.name + " · " + plan.label, kind: .video, path: movie.path, scope: .clip, owner: clip.id)
           asset.width = canvas.width; asset.height = canvas.height; asset.fps = fps; asset.duration = duration
-          asset.upscaleReceipt = receipt.path
+          asset.upscaleReceipt = version.recipePath
           project.assets.append(asset)
         }
-        notice = plan.mode.label + " added to Versions. Select it to use it in the cut."
+        notice = plan.label + " added to Versions. Select it to use it in the cut."
       } catch is CancellationError { notice = "H3 → LTX finish cancelled." }
       catch { self.error = error.localizedDescription }
     }

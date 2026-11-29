@@ -1,5 +1,7 @@
+import AdapterRuntime
 import AVFoundation
 import Foundation
+import InferenceContracts
 import LTX25Engine
 import LTX25MLX
 import TensorIO
@@ -49,12 +51,33 @@ struct BridgeGeometry {
 }
 
 struct Request: Decodable {
-  enum Mode: String, Decodable { case decode, refine, encodeRGB = "encode-rgb" }
+  enum Mode: String, Decodable { case decode, refine, refineDetails = "refine-details", encodeRGB = "encode-rgb" }
   let mode: Mode, output: String, videoVAE: String
   let latent: String?, rgb: String?, geometry: String?, sourcePCM: String?, sourceRecipe: String?
   let gemma: String?, transformer: String?, connector: String?, distillLoRA: String?, audioVAE: String?
   let ffmpeg: String?
   let msr: MSR?
+  let cq: CQ?
+  let detailAdapter: String?
+  struct CQ: Decodable {
+    let adapter: String
+    let strength: Float
+    static let sha256 = "bc0924477007509db63a5a1a6c51c83194e724e8db6f04bc1fc3ba8225a5b730"
+  }
+
+  func cqEnhancer(at root: URL) throws -> LoRAAdapter? {
+    guard let cq else { return nil }
+    guard mode == .refine, cq.strength.isFinite, cq.strength > 0, cq.strength <= 3 else {
+      throw BenchmarkError.invalid("CQ Enhancer V2 requires refine mode and a strength above zero and at most 3.")
+    }
+    let url = try resolve(cq.adapter, relativeTo: root, name: "cq.adapter")
+    do {
+      try NativeMediaSource(path: url.path, sha256: CQ.sha256).verify()
+    } catch is CancellationError { throw CancellationError() }
+    catch { throw BenchmarkError.invalid("Choose the published CQ Enhancer V2 video safetensors. Its SHA-256 could not be verified.") }
+    return LoRAAdapter(path: url.path, strength: cq.strength)
+  }
+
   struct MSR: Decodable {
     let adapter: String, image: String
     let strength: Float

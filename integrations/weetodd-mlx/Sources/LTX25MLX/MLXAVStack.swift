@@ -57,7 +57,7 @@ public final class MLXAVStack {
     for index in 0..<count {
       try Task.checkCancellation()
       let start=Date()
-      try block.load { try weights(index,$0,$1) }
+      try block.load(videoOnly:perturbation.videoOnly) { try weights(index,$0,$1) }
       try block.setAdapters(adapters(index))
       loading += Date().timeIntervalSince(start)
       let computeStart=Date()

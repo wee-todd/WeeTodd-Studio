@@ -49,6 +49,37 @@ final class H3BridgeFinishTests: XCTestCase {
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
   }
 
+  private func modelFiles(_ root: URL) throws -> H3BridgeModels {
+    var models = H3BridgeModels()
+    for field in H3BridgeComponent.allCases {
+      let url = root.appendingPathComponent(field.rawValue)
+      if field.directory { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+      else { try Data([0]).write(to: url) }
+      models[field] = url.path
+    }
+    let distilled = URL(fileURLWithPath: models[.distilledTransformer])
+    let pages = distilled.appendingPathComponent("pages")
+    try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: false)
+    try Data([0]).write(to: pages.appendingPathComponent("fixed.safetensors"))
+    try Data(#"{"format":"weetodd-ltx25-transformer-paged-q8-v1","source":"ltx-2.5-22b-distilled-transformer-bf16.safetensors"}"#.utf8)
+      .write(to: distilled.appendingPathComponent("paged_manifest.json"))
+    return models
+  }
+
+  private func finishWorker(_ url: URL) throws {
+    try script(url, #"""
+    stage=$(/usr/bin/plutil -extract output raw "$1")
+    mode=$(/usr/bin/plutil -extract mode raw "$1")
+    latent=$(/usr/bin/plutil -extract latent raw "$1")
+    test -f "$latent" && test -f source.wav
+    mkdir "$stage"
+    cp source.wav "$stage/presentation.wav"
+    printf '%s' "$mode" > "$stage/render.mp4"
+    if [ "$mode" = refine ]; then touch "$stage/refined.safetensors"; fi
+    { printf '{"mode":"%s","request":' "$mode"; cat "$1"; printf '}'; } > "$stage/receipt.json"
+    """#)
+  }
+
   func testSourceSizeDraftAndThreeStepBaselineOmitConditioning() throws {
     let root = try temporary(), take = try savedTake(root)
     var models = H3BridgeModels()
@@ -57,10 +88,14 @@ final class H3BridgeFinishTests: XCTestCase {
       let plan = H3BridgeFinishPlan(mode: mode, scale: .source, source: take, models: models)
       let request = try plan.finishRequest(reference: nil, ffmpeg: root)
       XCTAssertNil(request["msr"])
+      XCTAssertNil(request["cq"])
+      XCTAssertNil(request["detailAdapter"])
       XCTAssertEqual(request["mode"] as? String, mode == .draft ? "decode" : "refine")
       XCTAssertEqual(request["connector"] as? String, mode == .draft ? nil : "/dev/pages/fixed.safetensors")
     }
     XCTAssertEqual(H3BridgeComponent.required(for: .draft, upscale: false), [.bridge, .videoVAE])
+    XCTAssertEqual(H3BridgeComponent.required(for: .draft, upscale: false, enhancements: .init(refineDetails: true)),
+      [.bridge, .videoVAE, .gemma, .distilledTransformer, .detailAdapter])
     var source = try XCTUnwrap(take.jointLatentArtifact)
     source.width = 896; source.height = 512; source.generatedFrames = 124
     XCTAssertEqual(H3BridgeScale.oneAndHalf.canvas(source)?.width, 1344)
@@ -70,13 +105,7 @@ final class H3BridgeFinishTests: XCTestCase {
 
   func testMSRUsesOnlyUpscaledSubjectPNGAndOriginalPCM() throws {
     let root = try temporary(), take = try savedTake(root), fm = FileManager.default
-    var models = H3BridgeModels()
-    for field in H3BridgeComponent.allCases {
-      let url = root.appendingPathComponent(field.rawValue)
-      if field.directory { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
-      else { try Data([0]).write(to: url) }
-      models[field] = url.path
-    }
+    let models = try modelFiles(root)
     let original = root.appendingPathComponent("external.png")
     try Data("original".utf8).write(to: original)
     let relay = root.appendingPathComponent("relay"), relayModels = root.appendingPathComponent("x2")
@@ -95,7 +124,7 @@ final class H3BridgeFinishTests: XCTestCase {
       test "$1" = convert-ltx-latent && test -f "$3"; touch "${13}"
     fi
     """#)
-    try script(finisher, "mkdir finish\ncp source.wav finish/presentation.wav\ntouch finish/render.mp4")
+    try finishWorker(finisher)
     let directory = root.appendingPathComponent("new-job"), plan = H3BridgeFinishPlan(mode: .msr, scale: .double,
       source: take, models: models, referenceImage: original.path, strength: 1.75, upscaleReference: true)
     var progress: [String] = []
@@ -114,6 +143,118 @@ final class H3BridgeFinishTests: XCTestCase {
     let tampered = root.appendingPathComponent("changed.wav")
     try audio(tampered, frames: 97_333, sample: 0.25)
     XCTAssertThrowsError(try plan.verifyPresentationAudio(source: take.h3BridgeSourceFile("audio.wav"), rendered: tampered, frames: 73))
+  }
+
+  func testDiscoversCQAndOfficialDetailAdaptersAndBothTransformerFamilies() throws {
+    let root = try temporary(), take = try savedTake(root), fm = FileManager.default
+    let family = root.appendingPathComponent("WeeTodd/LoRAs/LTX-2.5")
+    let cq = family.appendingPathComponent("CQdesign/ltx2.5-CQ-enhancer-lora-V2.safetensors")
+    let detail = family.appendingPathComponent("Refine-Details/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors")
+    for file in [cq, detail] {
+      try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data([0]).write(to: file)
+    }
+    let profiles = root.appendingPathComponent("Profiles")
+    try fm.createDirectory(at: profiles, withIntermediateDirectories: false)
+    for kind in ["dev", "distilled"] {
+      let transformer = root.appendingPathComponent("ltx-2.5-22b-\(kind)-transformer-q8-paged")
+      try fm.createDirectory(at: transformer, withIntermediateDirectories: false)
+      let profile: [String: Any] = ["engine": "ltx25", "components": ["transformer_path": transformer.path]]
+      try JSONSerialization.data(withJSONObject: profile).write(to: profiles.appendingPathComponent(kind + ".json"))
+    }
+    let discovered = H3BridgeModels.discover(take: take, profiles: profiles, library: root.path, learnedUpscaler: nil)
+    XCTAssertEqual(discovered[.cqAdapter], cq.path)
+    XCTAssertEqual(discovered[.detailAdapter], detail.path)
+    XCTAssertEqual(discovered[.transformer], root.appendingPathComponent("ltx-2.5-22b-dev-transformer-q8-paged").path)
+    XCTAssertEqual(discovered[.distilledTransformer], root.appendingPathComponent("ltx-2.5-22b-distilled-transformer-q8-paged").path)
+  }
+
+  func testCQAndDetailStagesHaveSeparateAdaptersAndPublishFinalReceipt() throws {
+    let root = try temporary(), take = try savedTake(root), models = try modelFiles(root)
+    let identity = URL(fileURLWithPath: "/usr/bin/true")
+    let conversion = root.appendingPathComponent("converter"), finisher = root.appendingPathComponent("finisher")
+    try script(conversion, #"touch "${13}""#)
+    try finishWorker(finisher)
+    for mode in [H3BridgeFinishMode.draft, .refinement, .msr] {
+      let enhancements = H3BridgeFinishEnhancements(cqStrength: mode == .draft ? nil : 0.5, refineDetails: true)
+      let job = root.appendingPathComponent(mode.rawValue)
+      let plan = H3BridgeFinishPlan(mode: mode, scale: .source, source: take, models: models,
+        referenceImage: mode == .msr ? take.recipePath : nil, enhancements: enhancements)
+      let movie = try plan.run(directory: job, worker: conversion, finisher: finisher, ffmpeg: identity,
+        cancellation: .init(), progress: { _ in })
+      let version = plan.version(movie: movie, duration: 73.0/24)
+      let reopened = try JSONDecoder().decode(RenderVersion.self, from: JSONEncoder().encode(version))
+      XCTAssertEqual(reopened.bridgeFinishLabel, plan.label)
+      XCTAssertEqual(reopened.bridgeSourceVersionID, take.id)
+      XCTAssertEqual(reopened.bridgeFinishEnhancements, enhancements)
+      XCTAssertEqual(reopened.path, job.appendingPathComponent("refine-details/render.mp4").path)
+      XCTAssertEqual(reopened.recipePath, job.appendingPathComponent("refine-details/receipt.json").path)
+      XCTAssertEqual(try String(contentsOf: movie, encoding: .utf8), "refine-details")
+      let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: reopened.recipePath))) as? [String: Any])
+      let detail = try XCTUnwrap(receipt["request"] as? [String: Any])
+      XCTAssertEqual(detail["mode"] as? String, "refine-details")
+      XCTAssertEqual(detail["latent"] as? String, mode == .draft ? "converted.safetensors" : "finish/refined.safetensors")
+      XCTAssertEqual(detail["transformer"] as? String, models[.distilledTransformer])
+      XCTAssertEqual(detail["connector"] as? String, models[.distilledTransformer] + "/pages/fixed.safetensors")
+      XCTAssertEqual(detail["detailAdapter"] as? String, models[.detailAdapter])
+      XCTAssertEqual(detail["sourcePCM"] as? String, "source.wav")
+      XCTAssertEqual(detail["sourceRecipe"] as? String, "studio-recipe.json")
+      XCTAssertNil(detail["cq"]); XCTAssertNil(detail["msr"]); XCTAssertNil(detail["distillLoRA"]); XCTAssertNil(detail["audioVAE"])
+      let first = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: job.appendingPathComponent("finish.json"))) as? [String: Any])
+      if mode != .draft {
+        let cq = try XCTUnwrap(first["cq"] as? [String: Any])
+        XCTAssertEqual(cq["strength"] as? Double, 0.5)
+        XCTAssertEqual(cq["adapter"] as? String, models[.cqAdapter])
+        XCTAssertEqual(first["transformer"] as? String, models[.transformer])
+        XCTAssertEqual(first["msr"] != nil, mode == .msr)
+      }
+      XCTAssertNil(first["detailAdapter"])
+    }
+  }
+
+  func testIncorrectFinalReceiptDoesNotPublishIntermediateVersion() throws {
+    let root = try temporary(), take = try savedTake(root), models = try modelFiles(root)
+    let conversion = root.appendingPathComponent("convert"), finisher = root.appendingPathComponent("finish-worker")
+    let good = root.appendingPathComponent("produce-stage")
+    try script(conversion, #"touch "${13}""#)
+    try finishWorker(good)
+    try script(finisher, #"""
+    if [ "$(/usr/bin/plutil -extract mode raw "$1")" = refine-details ]; then
+      cp -R finish refine-details
+    else
+      exec "$(dirname "$0")/produce-stage" "$1"
+    fi
+    """#)
+    let plan = H3BridgeFinishPlan(mode: .draft, scale: .source, source: take, models: models,
+      enhancements: .init(refineDetails: true))
+    XCTAssertThrowsError(try plan.run(directory: root.appendingPathComponent("job"), worker: conversion,
+      finisher: finisher, ffmpeg: URL(fileURLWithPath: "/usr/bin/true"), cancellation: .init(), progress: { _ in })) {
+      XCTAssertTrue($0.localizedDescription.contains("receipt does not match"))
+    }
+  }
+
+  func testInvalidCQOnDraftAndMissingDistilledManifestFailBeforeConversion() throws {
+    let root = try temporary(), take = try savedTake(root), models = try modelFiles(root)
+    for (mode, strength) in [(H3BridgeFinishMode.draft, 0.5), (.refinement, 3.5)] {
+      let plan = H3BridgeFinishPlan(mode: mode, scale: .source, source: take, models: models,
+        enhancements: .init(cqStrength: strength))
+      XCTAssertThrowsError(try plan.finishRequest(reference: nil, ffmpeg: root))
+    }
+    var swapped = models
+    swapped[.distilledTransformer] = models[.transformer]
+    let plan = H3BridgeFinishPlan(mode: .refinement, scale: .source, source: take, models: swapped,
+      enhancements: .init(refineDetails: true))
+    let job = root.appendingPathComponent("job"), identity = URL(fileURLWithPath: "/usr/bin/true")
+    XCTAssertThrowsError(try plan.run(directory: job, worker: identity, finisher: identity,
+      ffmpeg: identity, cancellation: .init(), progress: { _ in })) { error in
+        XCTAssertTrue(error.localizedDescription.contains("unmerged"))
+      }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: job.path))
+    var older = take
+    older.bridgeFinishMode = .refinement
+    let reopened = try JSONDecoder().decode(RenderVersion.self, from: JSONEncoder().encode(older))
+    XCTAssertNil(reopened.bridgeFinishEnhancements)
+    XCTAssertEqual(reopened.bridgeFinishLabel, "Three-step refinement")
   }
 
   func testCollectedTakeRetainsOriginalRecipeAndPCM() throws {
