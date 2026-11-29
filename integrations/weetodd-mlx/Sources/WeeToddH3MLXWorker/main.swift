@@ -205,6 +205,14 @@ import UniformTypeIdentifiers
   private static func execute() throws {
     let started = Date()
     let arguments = Array(CommandLine.arguments.dropFirst())
+    if arguments.first == "prepare-ltx-source" {
+      try emit(H3LTXSourceCommand.run(Array(arguments.dropFirst())))
+      return
+    }
+    if arguments.first == "convert-ltx-latent" {
+      try emit(H3LTXBridgeCommand.run(Array(arguments.dropFirst())))
+      return
+    }
     if arguments.first == "convert-ref2va-base" {
       guard arguments.count == 7,arguments[1] == "--source",arguments[3] == "--output",arguments[5] == "--model-root" else {
         throw invalid("Usage: WeeToddH3MLXWorker convert-ref2va-base --source FILE --output NEW_FILE --model-root ROOT")

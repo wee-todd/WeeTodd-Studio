@@ -601,6 +601,46 @@ The Pixel checkpoint remains a factor-two checkpoint. This opt-in mode intention
 
 One existing five-second FlashVSR source completed at unchanged 1920 × 1088 and 24 FPS with Pixel 1.0, CQ 1.0 and denoise 0.5. Two 60-frame windows shared three evaluations each. The one-second test took 210.83 seconds; the full render took 1316.83 seconds. Published delivery copied original audio packets and verified decoded PCM identity. All 120 frames decoded completely. Sampled poses and join frames remain coherent; human quality approval remains separate. These measurements do not establish general throughput or quality.
 
+## Experimental H3 to LTX-2.5 video latent export
+
+The H3 worker can convert a finished H3 video latent to normalized LTX-2.5 Conv VideoVAE
+features with the [released H3-to-LTX adapter](https://huggingface.co/Efficient-Large-Model/H3-to-LTX-Latent-Adapter/tree/cfcd8a7cc36c135142287584728f7fe362df0867).
+Select **Save complete audio/video latents** for an H3 take and use its `joint-latents/manifest.json`.
+Pass the frame count and pixel dimensions recorded in that manifest. Point `--model` to the
+directory containing the pinned `config.json` and `model.safetensors`.
+
+```sh
+WeeToddH3MLXWorker convert-ltx-latent \
+  --input take/joint-latents/manifest.json --model models/H3-to-LTX-2.5 \
+  --frames 124 --width 672 --height 384 --output robot-ltx.safetensors
+```
+
+For a learned upscale, prepare the target canvas from the draft's full joint manifest.
+Use the H3 video VAE from the take and the released MiniMax H3 BF16 latent upscaler.
+Each target axis must be a larger multiple of 32, up to twice the source axis.
+The command verifies the upscaler header and publishes a new directory on success.
+
+```sh
+WeeToddH3MLXWorker prepare-ltx-source \
+  --input take/joint-latents/manifest.json --upscaler models/minimax_h3_latent_upscaler_3d_bf16.safetensors \
+  --video-vae models/h3-video-vae.safetensors --width 1344 --height 768 --output prepared --rgb
+WeeToddH3MLXWorker convert-ltx-latent \
+  --input prepared/upscaled.safetensors --model models/H3-to-LTX-2.5 \
+  --frames 124 --width 1344 --height 768 --output robot-upscaled-ltx.safetensors
+```
+
+The prepared `video` tensor contains float32 sampler-normalized H3 latents in NDHWC order.
+Pass `--rgb` to also decode signed float32 FHWC pixels in `prepared/rgb.f32` for the finishing
+benchmark's RGB encoder. Supply `prepared/geometry.json` with that raw file.
+
+Use the H3 take’s generated frame count (5 + 17n) for `--frames`.
+Conversion preserves pixel geometry and writes a float32 `video` tensor in frame, height,
+width, channel order. Metadata records
+the source and padded frame counts. For example, 124 frames become 17 LTX temporal bins.
+Trim a 129-frame decode to the first 124 frames and retain the original H3 soundtrack.
+The [native finishing benchmark](../../benchmarks/h3_ltx_bridge/README.md) runs the LTX Conv
+decode, three-step audiovisual refinement and floating-point RGB control.
+
 ## Experimental native H3 two-stage stills
 
 The image worker accepts an explicit `two_stage` wrapper alongside `still_image` in

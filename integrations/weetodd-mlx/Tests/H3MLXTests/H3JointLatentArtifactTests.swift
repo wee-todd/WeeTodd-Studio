@@ -20,6 +20,9 @@ final class H3JointLatentArtifactTests: XCTestCase {
     let loaded = try H3JointLatentArtifact.load(manifestURL: manifest,
       expectedSHA256: hashes.manifestSHA256, expectedTask: "ref2va", expectedComponentIdentity: identity)
     XCTAssertEqual(loaded.0.generatedFrames, 73)
+    let exported = try H3JointLatentArtifact.loadForExport(manifestURL: manifest)
+    XCTAssertEqual(exported.0.payloadSHA256, hashes.payloadSHA256)
+    XCTAssertEqual(exported.1.video, rows.video)
     XCTAssertEqual(loaded.1.video.map(\.bitPattern), rows.video.map(\.bitPattern))
     XCTAssertEqual(loaded.1.audio.map(\.bitPattern), rows.audio.map(\.bitPattern))
     XCTAssertThrowsError(try H3JointLatentArtifact.save(rows: rows, geometry: geometry,

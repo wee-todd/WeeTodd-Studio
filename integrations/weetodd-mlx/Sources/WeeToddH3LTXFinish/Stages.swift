@@ -1,0 +1,185 @@
+import AdapterRuntime
+import Foundation
+import InferenceMedia
+import LTX25Engine
+import LTX25MLX
+import LTX25Video
+import MLX
+import TensorIO
+
+/// Qualification-only finishing stages. Sampler, text encoder, both VAEs and frame
+/// publication are the same Swift MLX implementations used by the native worker.
+struct Settings {
+    let bridge: BridgeGeometry, videoVAE: URL, request: Request, root: URL
+    var width: Int { bridge.width }
+    var height: Int { bridge.height }
+    var frames: Int { bridge.frames }
+    var fps: Double { bridge.model.fps }
+    var geometry: AVGeometry { bridge.model }
+    var videoShape: [Int] { bridge.shape }
+    let config: AVBlockConfiguration
+    let transformerBudget = 16 << 30, rgbBudget = 64 << 30, decodeBudget = 32 << 30
+    let sigmas = [0.909375, 0.725, 0.421875, 0]
+
+    init(request: Request, root: URL) throws {
+        self.request = request
+        self.root = root
+        bridge = try request.geometry(at: root)
+        videoVAE = try request.resolve(request.videoVAE, relativeTo: root, name: "videoVAE")
+        config = try AVBlockConfiguration(videoTokens: bridge.model.videoTokens,
+            audioTokens: bridge.model.audioFrames, textTokens: 1024)
+    }
+
+    func component(_ value: String?, _ name: String, directory: Bool = false) throws -> URL {
+        try request.resolve(value, relativeTo: root, name: name, directory: directory)
+    }
+
+    var decodeConfig: VideoDecodeConfiguration {
+        var c = VideoDecodeConfiguration()
+        c.maximumActivationBytes = decodeBudget
+        c.maximumLatentFrames = geometry.latentFrames
+        c.maximumLatentWidth = geometry.latentWidth
+        c.maximumLatentHeight = geometry.latentHeight
+        c.frameRate = fps
+        return c
+    }
+
+    func weights() throws -> MLXDenoiserWeights {
+        let model = try component(request.transformer, "transformer", directory: true)
+        let lora = try component(request.distillLoRA, "distillLoRA")
+        let header = try SafeTensorFile(url: lora)
+        guard header.metadata["lora_rank"] == "450", header.metadata["lora_alpha"] == "450",
+              header.metadata["model_version"] == "2.5.0" else {
+            throw BenchmarkError.invalid("Expected the released LTX 2.5 rank-450 distillation adapter.")
+        }
+        let weights = try MLXDenoiserWeights(root: model, configuration: config,
+            adapters: [LoRAAdapter(path: lora.path, strength: 0.8)], maximumActivationBytes: transformerBudget)
+        guard weights.sourceCheckpoint == "ltx-2.5-22b-dev-transformer-bf16.safetensors" else {
+            throw BenchmarkError.invalid("Unexpected transformer source")
+        }
+        return weights
+    }
+}
+
+func event(_ name: String, _ info: [String: Any] = [:]) throws {
+    var payload = info
+    payload["event"] = name
+    payload["unix_seconds"] = Date().timeIntervalSince1970
+    let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data([10]))
+}
+
+func tensor(_ file: URL, key: String, expected: [Int]) throws -> MLXArray {
+    let arrays = try loadArrays(url: file)
+    guard let result = arrays[key], result.shape == expected, result.dtype == .float32,
+          MLX.isFinite(result).all().item(Bool.self) else {
+        throw BenchmarkError.invalid("Expected finite normalized Float32 \(key) \(expected) in \(file.path)")
+    }
+    return result
+}
+
+func saveResult(_ arrays: [String: MLXArray], at file: URL, metadata: [String:String] = [:]) throws {
+    guard !FileManager.default.fileExists(atPath: file.path) else { throw BenchmarkError.invalid("Output file already exists: \(file.path)") }
+    let temp = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".safetensors")
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try save(arrays: arrays, metadata: metadata, url: temp)
+    try FileManager.default.moveItem(at: temp, to: file)
+}
+
+func encodeRGB(_ rgb: URL, output: URL, settings s: Settings) throws {
+    let g = s.geometry
+    let expected = s.frames * s.width * s.height * 3 * 4
+    let data = try Data(contentsOf: rgb, options: .mappedIfSafe)
+    guard data.count == expected else { throw BenchmarkError.invalid("RGB input expected \(expected) bytes, got \(data.count)") }
+    let pixels = MLXArray(data, [s.frames, s.height, s.width, 3], type: Float.self)
+    let paddedRGB: MLXArray
+    if g.frames > s.frames {
+        let tail = broadcast(pixels[(s.frames - 1)..<s.frames], to: [g.frames - s.frames, s.height, s.width, 3])
+        paddedRGB = concatenated([pixels, tail], axis: 0)
+    } else { paddedRGB = pixels }
+    let encoder = try MLXVideoEncoder(checkpoint: s.videoVAE)
+    let latent = try encoder.encode(paddedRGB, maximumOwnedBufferBytes: s.rgbBudget) { done in
+        try event("rgb_encoder_layer", ["layer": done])
+    }
+    guard latent.shape == s.videoShape else { throw BenchmarkError.invalid("Unexpected RGB encoder output") }
+    try saveResult(["video": latent], at: output, metadata: s.bridge.metadata)
+}
+
+func decode(_ latent: URL, videoOutput: URL, ffmpeg: URL, settings s: Settings) throws {
+    let x = try tensor(latent, key: "video", expected: s.videoShape)
+    let decoder = try MLXVideoDecoder(checkpoint: s.videoVAE)
+    let writer = try RawVideoWriter(ffmpeg: ffmpeg,
+        output: videoOutput, width: s.width, height: s.height, frames: s.frames, fps: s.fps, encoding: .ffv1)
+    defer { writer.cancel() }
+    try decoder.decodeRGB8(latent: x.transposed(3, 0, 1, 2).expandedDimensions(axis: 0), configuration: s.decodeConfig,
+        progress: { done, total in try event("conv_decoder_layer", ["completed": done, "total": total]) },
+        receive: { index, bytes in if index < s.frames { try writer.append(bytes, frame: index) } })
+    try writer.finish()
+    try event("visible_rgb", ["sha256": writer.rgbSHA256 ?? "", "frames": s.frames, "fps": s.fps])
+}
+
+func conditioning(prompt: String, audio: URL, output: URL, settings s: Settings) throws {
+    let textStart = Date()
+    let text = try autoreleasepool {
+        let encoder = try MLXTextEncoder(gemmaRoot: s.component(s.request.gemma, "gemma", directory: true), connectorURL: s.component(s.request.connector, "connector"))
+        return try encoder.encode(prompt: prompt, maximumOwnedBufferBytes: 6 << 30, progress: {
+            if $0.completed == $0.total { try event("ltx_text_" + $0.stage, ["completed": $0.completed]) }
+        })
+    }
+    try event("ltx_text_encoded", ["seconds": -textStart.timeIntervalSinceNow])
+    let audioStart = Date()
+    let audioLatent = try autoreleasepool {
+        let mel = try MLXAudioMel.encode(wav: audio)
+        return try MLXAudioEncoder(checkpoint: s.component(s.request.audioVAE, "audioVAE"), maximumMelFrames: MLXAudioMelPlan.maximumMelFrames).encode(mel: mel)
+    }
+    try event("ltx_audio_encoded", ["seconds": -audioStart.timeIntervalSinceNow])
+    let count = audioLatent.shape[0], target = s.geometry.audioFrames
+    let fitted: MLXArray
+    if count >= target { fitted = audioLatent[0..<target] }
+    else { fitted = concatenated([audioLatent, MLXArray.zeros([target-count, 128])], axis: 0) }
+    try saveResult(["audio": fitted, "video_text": text.video, "audio_text": text.audio], at: output)
+    try event("conditioning_complete", ["text_tokens": text.tokenIDs.count, "encoded_audio_frames": count, "fitted_audio_frames": target])
+}
+
+func sample(_ latent: URL, context: URL, seed: UInt64, output: URL, settings s: Settings) throws {
+    let g = s.geometry
+    let cleanVideo = try tensor(latent, key: "video", expected: s.videoShape).reshaped([g.videoTokens,128])
+    let ctx = try loadArrays(url: context)
+    guard let cleanAudio = ctx["audio"], let videoText = ctx["video_text"], let audioText = ctx["audio_text"],
+          cleanAudio.shape == [g.audioFrames,128], videoText.shape == [1024,4096], audioText.shape == [1024,2048],
+          [cleanAudio, videoText, audioText].allSatisfy({ $0.dtype == .float32 && MLX.isFinite($0).all().item(Bool.self) }) else {
+        throw BenchmarkError.invalid("Invalid prepared LTX AV conditioning")
+    }
+    // Sequential Threefry keys give both modalities fresh noise from a common
+    // scene seed. The native generator cannot reproduce PyTorch CUDA Philox samples.
+    let (next, videoKey) = MLXRandom.split(key: MLXRandom.key(seed))
+    let (_, audioKey) = MLXRandom.split(key: next)
+    let scale = Float(s.sigmas[0])
+    func noised(_ clean: MLXArray, _ key: MLXArray) -> MLXArray {
+        let noise = MLXRandom.normal(clean.shape, key: key)
+        return clean * (1-scale) + noise * scale
+    }
+    let inputs = ["video_latent": noised(cleanVideo, videoKey), "audio_latent": noised(cleanAudio, audioKey),
+        "video_text": videoText, "audio_text": audioText,
+        "video_positions": MLXArray(g.videoPositions,[g.videoTokens,3]), "audio_positions": MLXArray(g.audioPositions,[g.audioFrames,1])]
+    let model = try s.weights()
+    let runner = try MLXSamplingRunner(configuration: s.config, maximumActivationBytes: s.transformerBudget)
+    var evaluations = 0
+    try event("joint_sample_start", ["seed": seed, "video_tokens": g.videoTokens, "audio_tokens": g.audioFrames, "attention": "MLXFast.scaledDotProductAttention dense", "solver": "Euler", "eta": 0, "cfg": 1, "frozen_audio": false])
+    var previous = Date()
+    let result = try runner.evaluate(inputs, schedule: SamplingSchedule(sigmas: s.sigmas, eta: 0),
+        frozenAudio: false, fixedWeights: model.readFixed, blockWeights: model.readBlock,
+        fixedAdapters: model.fixedAdapters, blockAdapters: model.blockAdapters,
+        stageProgress: { step, block in
+            if block.completedBlocks % 8 == 0 { try event("joint_block", ["step": step,"stage": block.stage,"block": block.completedBlocks]) }
+        }, progress: { p in
+            evaluations += 1
+            let now = Date()
+            try event("joint_update", ["step": p.completedSteps, "sigma": p.sigma, "next_sigma": p.nextSigma, "seconds": now.timeIntervalSince(previous)])
+            previous = now
+        })
+    guard evaluations == 3, let video = result["video"], let audio = result["audio"],
+          audio.shape == cleanAudio.shape, video.shape == cleanVideo.shape else { throw BenchmarkError.invalid("Incomplete joint trajectory") }
+    try saveResult(["video": video.reshaped(s.videoShape), "audio": audio], at: output, metadata: s.bridge.metadata)
+}

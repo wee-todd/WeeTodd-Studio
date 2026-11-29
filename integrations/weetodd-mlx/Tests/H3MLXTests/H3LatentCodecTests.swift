@@ -4,6 +4,15 @@ import XCTest
 @testable import H3MLX
 
 final class H3LatentCodecTests: XCTestCase {
+  func testFloatRGBPreservesSubByteValuesAndClipsBeforePublication() throws {
+    let pixels = MLXArray([Float(-4), 0, 4], [1, 1, 1, 1, 3])
+    let rgb = try H3LatentCodec.videoPixelsUnitRGB(pixels)
+    XCTAssertEqual(rgb.dtype, .float32)
+    XCTAssertEqual(rgb.asArray(Float.self), [0, 0.456, 1])
+    XCTAssertNotEqual(rgb[0,0,0,0,1].item(Float.self), Float(116) / 255)
+    XCTAssertEqual(try H3LatentCodec.videoPixelsRGB8(pixels).asArray(UInt8.self), [0, 116, 255])
+  }
+
   func testReferencePosteriorMeansPackWithVideoAndChannelMajorAudioOrder() throws {
     let pixels = (0..<4).flatMap { spatial in
       (0..<24).map { Float(spatial * 10 + $0) }

@@ -90,7 +90,8 @@ public enum H3LatentCodec {
     return result
   }
 
-  public static func videoPixelsRGB8(_ normalized: MLXArray) throws -> MLXArray {
+  /// Recover display RGB as float32 in [0, 1], before any byte rounding.
+  public static func videoPixelsUnitRGB(_ normalized: MLXArray) throws -> MLXArray {
     guard normalized.ndim == 5, normalized.shape[0] == 1,
       normalized.shape[4] == 3, normalized.dtype.isFloatingPoint else {
       throw H3CheckpointError.invalid("Invalid H3 video VAE pixel tensor.")
@@ -99,8 +100,12 @@ public enum H3LatentCodec {
       .reshaped([1, 1, 1, 1, 3])
     let std = MLXArray([Float(0.229), 0.224, 0.225])
       .reshaped([1, 1, 1, 1, 3])
-    let result = floor(clip(normalized.asType(.float32) * std + mean,
-      min: 0, max: 1) * Float(255) + Float(0.5)).asType(.uint8)
+    return clip(normalized.asType(.float32) * std + mean, min: 0, max: 1)
+  }
+
+  public static func videoPixelsRGB8(_ normalized: MLXArray) throws -> MLXArray {
+    let rgb = try videoPixelsUnitRGB(normalized)
+    let result = floor(rgb * Float(255) + Float(0.5)).asType(.uint8)
     eval(result)
     return result
   }

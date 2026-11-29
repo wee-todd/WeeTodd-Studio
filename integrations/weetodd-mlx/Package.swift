@@ -2,13 +2,22 @@
 import PackageDescription
 let package = Package(
   name: "WeeToddMLX", platforms: [.macOS(.v14)],
-  products: [.library(name: "ReCaVSRMLX", targets: ["ReCaVSRMLX"]), .executable(name: "WeeToddReCaVSR", targets: ["WeeToddReCaVSR"]), .executable(name: "WeeToddFlashVSRWorker", targets: ["WeeToddFlashVSRWorker"]), .executable(name: "WeeToddH3MLXWorker", targets: ["WeeToddH3MLXWorker"]), .executable(name: "WeeToddMLXDecodeProbe", targets: ["WeeToddMLXDecodeProbe"]), .executable(name: "WeeToddMLXPipelineProbe", targets: ["WeeToddMLXPipelineProbe"]), .executable(name: "WeeToddMLXDenoiserProbe", targets: ["WeeToddMLXDenoiserProbe"]), .executable(name: "WeeToddMLXStackProbe", targets: ["WeeToddMLXStackProbe"]), .executable(name: "WeeToddMLXBlockProbe", targets: ["WeeToddMLXBlockProbe"]), .library(name: "LTX25MLX", targets: ["LTX25MLX"]), .library(name: "H3MLX", targets: ["H3MLX"]), .library(name: "FlashVSRMLX", targets: ["FlashVSRMLX"]), .executable(name: "WeeToddRelayVSR", targets: ["WeeToddRelayVSR"])],
+  products: [.executable(name: "WeeToddH3LTXFinish", targets: ["WeeToddH3LTXFinish"]), .library(name: "ReCaVSRMLX", targets: ["ReCaVSRMLX"]), .executable(name: "WeeToddReCaVSR", targets: ["WeeToddReCaVSR"]), .executable(name: "WeeToddFlashVSRWorker", targets: ["WeeToddFlashVSRWorker"]), .executable(name: "WeeToddH3MLXWorker", targets: ["WeeToddH3MLXWorker"]), .executable(name: "WeeToddMLXDecodeProbe", targets: ["WeeToddMLXDecodeProbe"]), .executable(name: "WeeToddMLXPipelineProbe", targets: ["WeeToddMLXPipelineProbe"]), .executable(name: "WeeToddMLXDenoiserProbe", targets: ["WeeToddMLXDenoiserProbe"]), .executable(name: "WeeToddMLXStackProbe", targets: ["WeeToddMLXStackProbe"]), .executable(name: "WeeToddMLXBlockProbe", targets: ["WeeToddMLXBlockProbe"]), .library(name: "LTX25MLX", targets: ["LTX25MLX"]), .library(name: "H3MLX", targets: ["H3MLX"]), .library(name: "FlashVSRMLX", targets: ["FlashVSRMLX"]), .executable(name: "WeeToddRelayVSR", targets: ["WeeToddRelayVSR"])],
   dependencies: [
     .package(path: "../weetodd-inference"),
     .package(url: "https://github.com/ml-explore/mlx-swift.git", revision: "901941965d82e4a216d4d117231d847d194c563d"),
   ],
   targets: [
     .target(name: "NativeMetalSupport"),
+    .executableTarget(name: "WeeToddH3LTXFinish", dependencies: ["LTX25MLX",
+      .product(name: "AdapterRuntime", package: "weetodd-inference"),
+      .product(name: "InferenceContracts", package: "weetodd-inference"),
+      .product(name: "InferenceMedia", package: "weetodd-inference"),
+      .product(name: "LTX25Engine", package: "weetodd-inference"),
+      .product(name: "LTX25Video", package: "weetodd-inference"),
+      .product(name: "TensorIO", package: "weetodd-inference"),
+      .product(name: "MLX", package: "mlx-swift")]),
+    .testTarget(name: "H3LTXFinishTests", dependencies: ["WeeToddH3LTXFinish"]),
     .executableTarget(name: "WeeToddReCaVSR", dependencies: ["ReCaVSRMLX",
       .product(name: "InferenceContracts", package: "weetodd-inference"),
       .product(name: "MLX", package: "mlx-swift")], swiftSettings: [.unsafeFlags(["-parse-as-library"])]),

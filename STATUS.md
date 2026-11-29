@@ -1,5 +1,33 @@
 # WeeTodd Studio implementation status
 
+## November 29 experimental H3 to LTX-2.5 video finishing
+
+The native H3 worker converts a completed Studio take's saved video latents with the published
+22-block adapter. The separate Swift MLX finishing tool can decode that result directly or apply
+three joint LTX updates, keeping the H3 soundtrack. Both commands and the floating-point RGB
+control are documented in the [benchmark guide](benchmarks/h3_ltx_bridge/README.md).
+
+On a 256 GiB M3 Ultra, two 1344 × 768 takes delivered 124 frames at 24 fps. From the common
+upscaled H3 latent, bridge plus LTX took **187 s** on a moving robot (seed 0) and **178 s**
+on spoken dialogue (seed 42817). H3 float decoding, LTX encoding and the same LTX finish took
+**350 s** on each. Peak process physical footprint was **10.4 GiB** through the bridge and
+**19.2–19.3 GiB** through RGB. These figures sum serial stage times for each take and include
+conditioning, sampling, decoding and muxing. They exclude the common H3 draft and spatial upscale.
+
+Native H3 took **700 s** on the archived robot refinement and **737 s** on the fresh dialogue
+refinement, with peak process footprints of **7.1 GiB** and **6.9 GiB**. Native H3 preserved
+sharper robot joints and hand detail. Bridge decode alone delivered both scenes in **14–16 s**,
+with visible softening on the moving robot. The LTX presentation WAVs retained the original H3
+PCM over the delivered interval. Two recognizers recovered the seven-word dialogue line from
+all four finished movies. Mouth opening followed the speech envelope by three frames through
+the refined bridge and four through RGB and native H3 on this take. This measures envelope
+timing. Phoneme-level sync and quality across more seeds remain unqualified.
+
+A second robot run through the single-process finishing executable reproduced the staged
+benchmark's video and audio latents, 124 decoded frames, presentation PCM and MP4 byte for
+byte. Starting with the converted LTX latent, this run took **185.5 s** and peaked at
+**10.7 GiB** of process physical footprint.
+
 ## MOSS-Image with the Qwen3.5-2B ridge key
 
 Studio can use the MLX 4-bit Qwen3.5-2B donor with the MOSS-template ridge key for global image prompts and layouts compiled into a single prompt. The native 9B encoder is the default. Both positive and active negative prompts go through the donor's final normalized layer and a centered 2,048 → 4,096 projection. The transformer and VAE still run normally. Regional subject-box control and source reconstruction use native 9B. [Studio setup](studio/README.md#native-moss-image-and-layout-canvas) · [Published MOSS key](https://huggingface.co/nynxz/PlatoKeys/blob/69c4f73db84c5cde2def8890da1ac06f27355ad0/moss_image/qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors)

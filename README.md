@@ -1004,6 +1004,10 @@ Ripple stays experimental.
 
 ## Nodes and native renderer reference
 
+For a finished H3 take, the [experimental H3 to LTX-2.5 benchmark](benchmarks/h3_ltx_bridge/README.md)
+converts saved video latents and compares a convolutional VAE decode with three-step
+LTX refinement while retaining the H3 soundtrack. It runs in native Swift MLX on Apple Silicon.
+
 <details>
 <summary>Expand the complete ComfyUI and native renderer reference</summary>
 

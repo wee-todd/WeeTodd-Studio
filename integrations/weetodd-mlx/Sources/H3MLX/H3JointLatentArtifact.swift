@@ -166,6 +166,15 @@ public enum H3JointLatentArtifact {
     }
     return (manifest, rows)
   }
+  /// Read a user-selected completed take for standalone export. The manifest
+  /// binds the payload and geometry. In-model refinement uses its component binding.
+  public static func loadForExport(manifestURL: URL) throws -> (Manifest, Rows) {
+    let bytes = try read(manifestURL, limit: 1024 * 1024)
+    let source = try JSONDecoder().decode(Manifest.self, from: bytes)
+    return try load(manifestURL: manifestURL, expectedSHA256: sha(bytes),
+      expectedTask: source.task, expectedComponentIdentity: source.componentIdentity)
+  }
+
   /// Worker publication happens inside its private staging directory. Refuse
   /// existing files, so replay cannot overwrite source or previously saved rows.
   public static func save(rows: Rows, geometry: H3Geometry, task: String,
