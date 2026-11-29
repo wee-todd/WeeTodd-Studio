@@ -1,5 +1,32 @@
 # WeeTodd Studio implementation status
 
+## MOSS-Image with the Qwen3.5-2B ridge key
+
+Studio can use the MLX 4-bit Qwen3.5-2B donor with the MOSS-template ridge key for global image prompts and layouts compiled into a single prompt. The native 9B encoder is the default. Both positive and active negative prompts go through the donor's final normalized layer and a centered 2,048 → 4,096 projection. The transformer and VAE still run normally. Regional subject-box control and source reconstruction use native 9B. [Studio setup](studio/README.md#native-moss-image-and-layout-canvas) · [Published MOSS key](https://huggingface.co/nynxz/PlatoKeys/blob/69c4f73db84c5cde2def8890da1ac06f27355ad0/moss_image/qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors)
+
+Against an independent Swift implementation of the same quantized donor and published affine projection, the worker matched all 21 positive and 16 negative token IDs. The lowest per-token cosine similarity was 0.99956 for the positive prompt and 0.99960 for the negative prompt. Maximum relative L2 error was 2.98% and 2.84%, respectively. A separate preflight test used a shared directory containing only the VAE, so selecting the 2B path does not require installing the native 9B weights.
+
+The native BF16 9B encoder shards occupy 15.63 GiB on disk. The 4-bit 2B donor and its MOSS key together occupy 1.62 GiB, including the donor file's unused vision tensors. These figures exclude tokenizers, the shared MOSS transformer and the VAE.
+
+In the seed-42 serum poster, both encoders spelled “GLOW SERUM” and “VITAMIN C - 30 ML” exactly in the requested top and bottom regions. Both rendered the centered amber dropper bottle, round stone pedestal and palm shadows. Native 9B followed the requested thin sans-serif lettering. The 2B render used a heavier serif headline, smaller footer and a wider pedestal. The fresh native PNG matched the earlier Studio control byte for byte.
+
+On a second prompt with the same seed, both images showed one glazed ceramic vessel on a wooden table in daylight. The 9B result looked like an upright cup. The 2B result was wider and more bowl-shaped, with a cloth at the lower-left edge. These two scenes show differences in prompt adherence even when the literal poster text is correct.
+
+All six renders ran serially in fresh processes with the same signed worker on an Apple M3 Ultra with 256 GiB of unified memory. The poster used the original 896 × 1,152 Studio layout, dense SFT, 25 ER-SDE steps and CFG 2.5. The cup used a plain 512 × 512 prompt, 50 Euler steps and CFG 3. Both pairs used the same negative prompt within the scene, exact seed 42, and a 16 GiB weight-cache budget. The first poster pair ran 2B then 9B. The repeated pair ran 9B then 2B after reading both sets of weights to warm the filesystem. Each encoder reproduced its first poster PNG byte for byte.
+
+| Scene and encoder | Preflight (s) | Conditioning (s) | Full render (s) | Peak MLX (GiB) | Peak worker RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Poster, first pair · native 9B | 0.93 | 13.91 | 145.65 | 14.87 | 17.20 |
+| Poster, first pair · projected 2B | 2.72 | 2.35 | 140.32 | 10.58 | 9.94 |
+| Poster, primed repeat · native 9B | 0.89 | 4.09 | 133.78 | 14.87 | 17.21 |
+| Poster, primed repeat · projected 2B | 2.65 | 1.38 | 132.70 | 10.58 | 9.94 |
+| Cup · native 9B | 0.92 | 3.86 | 64.42 | 14.80 | 17.20 |
+| Cup · projected 2B | 2.58 | 1.31 | 62.41 | 9.90 | 9.93 |
+
+Full-render wall time includes in-worker preflight, conditioning, sampling, decoding and PNG publication. The 2B preflight streams and verifies the pinned donor and key. On the primed poster pair the MLX peak through conditioning fell from 14.87 GiB to 0.064 GiB. The later diffusion stage brought the 2B job’s full MLX peak to 10.58 GiB. File-cache state and background CPU builds varied, so small differences in whole-job wall time should be interpreted with the individual runs.
+
+Five additional alternating pairs timed the same signed worker through encoder release on the poster's 236 positive and 23 negative tokens. Both token sequences matched across encoders. With warmed files, median conditioning was **1.291 s for 2B** (1.282–1.377 s) and **3.803 s for native 9B** (3.726–3.848 s). Including launch and preflight, the medians were **3.891 s** and **4.694 s**. The median paired saving through encoder release was 0.783 s, and the 2B worker reached release first in all five pairs. These observations stopped at encoder release. The full-render measurements above ran through PNG output.
+
 ## Qwen3.5-0.8B on the H3 dialogue test
 
 Qwen3.5-0.8B is the smallest donor in the publisher’s Qwen3.5 H3 key collection. Studio can use its 4-bit MLX checkpoint for independent H3 text-to-video clips with generated audio. The ridge key projects a single 1,024-wide state. The trained keys project six states from the 24-block donor into H3’s 5,120-wide text space. All 196 text tensors match byte for byte between the trained files. The larger file contains 103 additional vision tensors. [Published H3 keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5) · [Pinned 0.8B donor](https://huggingface.co/mlx-community/Qwen3.5-0.8B-MLX-4bit/tree/5d894f8cc4ef3e6c88537bf3746ed262f549da6a)

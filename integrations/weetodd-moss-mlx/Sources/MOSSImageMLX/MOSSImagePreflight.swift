@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import ImageLayout
+import InferenceContracts
 
 public struct MOSSRegionalTokens: Sendable {
   public let group: MOSSRegionalPrompt
@@ -17,43 +18,75 @@ public struct MOSSPreparedRequest: Sendable {
   public let retainedBlocks: Int
   public let sourceIdentities: [String: String]
   public let estimatedPeakBytes: Int
+  var preflightSeconds: Double?
+  var platoInputs: MOSSPlatoInputs?
   public var regionalContexts: [MOSSRegionalTokens]? = nil
 }
 
 public enum MOSSImagePreflight {
-  public static func inspect(_ request: MOSSImageRequest) async throws -> MOSSPreparedRequest {
+  public static func inspect(_ input: MOSSImageRequest) async throws -> MOSSPreparedRequest {
+    let started = DispatchTime.now().uptimeNanoseconds
+    var request = input
     let prompt = try request.effectivePrompt()
     let transformer = URL(fileURLWithPath: request.transformerDirectory)
     let shared = URL(fileURLWithPath: request.sharedDirectory)
     guard transformer.path.hasPrefix("/"), shared.path.hasPrefix("/"), !request.transformerDirectory.utf8.contains(0),
       !request.sharedDirectory.utf8.contains(0) else { throw MOSSError("Link local MOSS component folders.") }
     let text = shared.appendingPathComponent("text_encoder"), vae = shared.appendingPathComponent("vae")
-    let configs = [transformer.appendingPathComponent("config.json"), text.appendingPathComponent("config.json"), vae.appendingPathComponent("config.json")]
-    let data = try configs.map { try bounded($0, maximum: 1024 * 1024) }
-    try MOSSModelContract.validateTransformerConfig(data[0]); try MOSSModelContract.validateQwenConfig(data[1]); try MOSSModelContract.validateVAEConfig(data[2])
-    let transformerIndex = try MOSSCheckpointIndex(directory: transformer), textIndex = try MOSSCheckpointIndex(directory: text), vaeIndex = try MOSSCheckpointIndex(directory: vae)
+    var configs = [transformer.appendingPathComponent("config.json"), vae.appendingPathComponent("config.json")]
+    var data = try configs.map { try bounded($0, maximum: 1024 * 1024) }
+    try MOSSModelContract.validateTransformerConfig(data[0]); try MOSSModelContract.validateVAEConfig(data[1])
+    let transformerIndex = try MOSSCheckpointIndex(directory: transformer), vaeIndex = try MOSSCheckpointIndex(directory: vae)
     guard request.configuration.quantizationBits == transformerIndex.quantization?.bits else { throw MOSSError("Choose the precision recorded in the linked transformer’s native affine manifest.") }
     try validate(transformerIndex, shapes: MOSSModelContract.transformerShapes(), selected: { $0 != "rope.bands" })
-    try validate(textIndex, shapes: MOSSModelContract.qwenShapes(), selected: { $0.hasPrefix("language_model.") })
-    guard textIndex.descriptors.keys.allSatisfy({ $0.hasPrefix("language_model.") || $0.hasPrefix("visual.") }) else { throw MOSSError("Unknown text encoder component namespace.") }
     try validate(vaeIndex, shapes: MOSSModelContract.vaeShapes(), selected: {
       ($0.hasPrefix("decoder.") || $0.hasPrefix("post_quant_conv.") || $0.hasPrefix("bn.")) && $0 != "bn.num_batches_tracked"
     })
     if let reference = request.sourceImage {
-      try MOSSModelContract.validateEncoderConfig(data[2])
+      try MOSSModelContract.validateEncoderConfig(data[1])
       try validate(vaeIndex, shapes: MOSSModelContract.encoderShapes(), selected: { $0.hasPrefix("encoder.") || $0.hasPrefix("quant_conv.") })
       _ = try reference.prepare(width: request.configuration.width, height: request.configuration.height)
     }
-    let tokenizerDirectory = shared.appendingPathComponent("tokenizer")
-    let tokenizer = try await MOSSQwenTokenizer(directory: tokenizerDirectory)
-    let positive = try tokenizer.tokens(prompt)
-    let negative = request.configuration.guidance == 1 ? nil : try tokenizer.tokens(request.configuration.negativePrompt)
+    var identities = ["transformer": try transformerIndex.identity(), "vae": try vaeIndex.identity()]
+    let platoInputs: MOSSPlatoInputs?
+    let textBytes: Int
+    let tokenize: (String) throws -> [Int]
+    if let selection = request.platoTextEncoder {
+      let inputs = try MOSSPlatoInputs(selection)
+      let tokenizer = try MOSSQwenTokenizer(projectedData: inputs.checkedTokenizer())
+      tokenize = tokenizer.projectedTokens
+      request.platoTextEncoder = inputs.selection
+      platoInputs = inputs
+      textBytes = Int(inputs.model.fileByteCount + inputs.key.fileByteCount)
+      identities["text_encoder"] = MOSSPlatoKeySelection.donorWeightsSHA256
+      identities["plato_key"] = MOSSPlatoKeySelection.keyDigest
+      identities["donor_config"] = MOSSPlatoKeySelection.donorConfigSHA256
+      identities["tokenizer.json"] = MOSSPlatoKeySelection.donorTokenizerSHA256
+    } else {
+      platoInputs = nil
+      let textConfig = text.appendingPathComponent("config.json")
+      let config = try bounded(textConfig, maximum: 1024 * 1024)
+      try MOSSModelContract.validateQwenConfig(config)
+      configs.append(textConfig); data.append(config)
+      let textIndex = try MOSSCheckpointIndex(directory: text)
+      try validate(textIndex, shapes: MOSSModelContract.qwenShapes(), selected: { $0.hasPrefix("language_model.") })
+      guard textIndex.descriptors.keys.allSatisfy({ $0.hasPrefix("language_model.") || $0.hasPrefix("visual.") }) else { throw MOSSError("Unknown text encoder component namespace.") }
+      textBytes = textIndex.descriptors.filter { $0.key.hasPrefix("language_model.") }.values.reduce(0) { $0 + Int($1.byteCount) }
+      identities["text_encoder"] = try textIndex.identity()
+      let directory = shared.appendingPathComponent("tokenizer")
+      let tokenizer = try await MOSSQwenTokenizer(directory: directory)
+      tokenize = tokenizer.tokens
+      for name in ["tokenizer.json", "tokenizer_config.json"] {
+        identities[name] = digest(try bounded(directory.appendingPathComponent(name), maximum: 64 * 1024 * 1024))
+      }
+    }
+    let positive = try tokenize(prompt)
+    let negative = request.configuration.guidance == 1 ? nil : try tokenize(request.configuration.negativePrompt)
     var regional: [MOSSRegionalTokens]?
     if request.configuration.regionalLayout == true, let layout = request.layout {
-      regional = try MOSSRegionalLayout.groups(layout).map { .init(group: $0, tokens: try tokenizer.tokens($0.prompt)) }
+      regional = try MOSSRegionalLayout.groups(layout).map { .init(group: $0, tokens: try tokenize($0.prompt)) }
       guard regional!.reduce(0, { $0+$1.tokens.count }) <= 8192 else { throw MOSSError("Regional layout exceeds its combined 8192-token budget. Shorten subject descriptions or lettering.") }
     }
-    var identities = ["transformer": try transformerIndex.identity(), "text_encoder": try textIndex.identity(), "vae": try vaeIndex.identity()]
     if let reference = request.sourceImage { identities["sourceImage"] = reference.sha256 }
     let active = request.loras.filter { $0.enabled && $0.strength != 0 }
     guard active.count <= 8, Set(active.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path }).count == active.count else { throw MOSSError("Use at most eight distinct MOSS adapters.") }
@@ -79,9 +112,6 @@ public enum MOSSImagePreflight {
       if FileManager.default.fileExists(atPath: metal.path) { identities["metal"] = try MOSSLoRA.sha256(metal) }
     }
     for (url, bytes) in zip(configs, data) { identities[url.path] = digest(bytes) }
-    for name in ["tokenizer.json", "tokenizer_config.json"] {
-      identities[name] = digest(try bounded(tokenizerDirectory.appendingPathComponent(name), maximum: 64 * 1024 * 1024))
-    }
     var retainedBlocks = 0, retainedBytes = 0
     let budget = request.configuration.weightCacheGB * 1_073_741_824
     for i in 0..<42 {
@@ -92,7 +122,6 @@ public enum MOSSImagePreflight {
     let contextRows = max(max(positive.count, negative?.count ?? 0), regional?.reduce(0, { $0+$1.tokens.count }) ?? 0)
     let tokenRows = request.configuration.width * request.configuration.height / 256 + contextRows
     // Conservative staged maximum, with independent room for Qwen/DiT/decoder activations and allocator state.
-    let textBytes = textIndex.descriptors.filter { $0.key.hasPrefix("language_model.") }.values.reduce(0) { $0 + Int($1.byteCount) }
     let estimate = estimate(textBytes: textBytes, retainedBytes: retainedBytes, adapterBytes: adapterBytes,
       tokenRows: tokenRows, pixels: request.configuration.width * request.configuration.height)
     guard estimate <= availableMemory() else { throw MOSSError("MOSS needs about \(estimate / 1_073_741_824 + 1) GiB of available working memory for this recipe. Close other jobs or choose a smaller/quantized profile.") }
@@ -104,7 +133,9 @@ public enum MOSSImagePreflight {
     if let expected = request.expectedFingerprint, expected != fingerprint { throw MOSSError("MOSS components or settings changed after Check Settings. Check them again.") }
     var prepared = MOSSPreparedRequest(request: request, effectivePrompt: prompt, positiveTokens: positive, negativeTokens: negative,
       fingerprint: fingerprint, retainedBlocks: retainedBlocks, sourceIdentities: identities, estimatedPeakBytes: estimate)
+    prepared.platoInputs = platoInputs
     prepared.regionalContexts = regional
+    prepared.preflightSeconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
     return prepared
   }
   static func estimate(textBytes: Int, retainedBytes: Int, adapterBytes: Int, tokenRows: Int, pixels: Int) -> Int {

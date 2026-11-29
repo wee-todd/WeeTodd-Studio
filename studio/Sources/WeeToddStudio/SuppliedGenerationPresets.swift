@@ -21,7 +21,8 @@ enum SuppliedGenerationPresets {
         var draft = DrawThingsImageDraft(destination: .init(scope: .global, projectID: UUID()))
         draft.selectProvider(provider); draft.width = 1024; draft.height = 1024; draft.seed = 0
         switch entry.binding {
-        case .nativeMOSS(let transformer, let shared, let root):
+        case .nativeMOSS(let transformer, let shared, let root, let projected):
+          draft.mossImage?.platoTextEncoder = projected
           draft.mossImage?.variant = entry.reference.variant ?? "sft"; draft.mossImage?.transformerDirectory = transformer
           draft.mossImage?.sharedDirectory = shared; draft.mossImage?.libraryDirectory = root
           draft.mossImage?.quantizationBits = entry.reference.precision == "q4" ? 4 : entry.reference.precision == "q8" ? 8 : nil

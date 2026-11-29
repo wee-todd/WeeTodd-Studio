@@ -2,17 +2,18 @@ import Foundation
 
 /// Locates shared official components without copying or loading model weights.
 public enum MOSSModelSetup {
-  public static func discover(root: URL, variant: String) -> MOSSImageSettings? {
+  public static func discover(root: URL, variant: String, projected: Bool = false) -> MOSSImageSettings? {
     guard ["base", "sft"].contains(variant) else { return nil }
     let fm = FileManager.default
     func exists(_ url: URL, _ name: String) -> Bool { fm.fileExists(atPath: url.appendingPathComponent(name).path) }
     for family in [root, root.appendingPathComponent("WeeTodd/MOSS-Image"), root.appendingPathComponent("MOSS-Image")] {
       let shared = [family.appendingPathComponent("Shared"), family.appendingPathComponent("moss-image-shared")]
-        .first { exists($0, "text_encoder/config.json") && exists($0, "tokenizer/tokenizer.json") && exists($0, "vae/config.json") }
+        .first { exists($0, "vae/config.json") && (projected || (exists($0, "text_encoder/config.json") && exists($0, "tokenizer/tokenizer.json"))) }
       let transformer = [family.appendingPathComponent(variant == "sft" ? "SFT/transformer" : "Base/transformer"),
         family.appendingPathComponent("moss-image-" + variant + "/transformer")].first { exists($0, "config.json") }
       if let shared, let transformer {
         var result = MOSSImageSettings()
+        if projected { result.platoTextEncoder = .init() }
         result.libraryDirectory = family.path; result.sharedDirectory = shared.path
         result.transformerDirectory = transformer.path; result.variant = variant
         return result

@@ -26,6 +26,7 @@ public enum NativeMOSSImagePreparation {
     guard draft.executionProvider == .nativeMOSS else { throw StudioError.invalid("Choose Local MOSS first.") }
     if let issue = draft.managedCharacterPromptIssue ?? draft.characterSheetRequestIssue ?? draft.imageInputIssue { throw StudioError.invalid(issue) }
     let settings = draft.mossImage ?? MOSSImageSettings()
+    if settings.platoTextEncoder != nil { try MOSSPlatoEncoderLinks.validateTask(draft) }
     let adapters = settings.loras ?? []
     guard adapters.count <= 8, Set(adapters.map(\.fileKey)).count == adapters.count else { throw StudioError.invalid("Use at most eight distinct MOSS adapters.") }
     for adapter in adapters { try adapter.validateForMOSS() }
@@ -67,6 +68,12 @@ public enum NativeMOSSImagePreparation {
         "guidance": draft.guidance, "shift": draft.shift ?? 5, "negativePrompt": draft.negativePrompt,
         "skipLayers": try settings.resolvedSkipLayers(), "skipStart": settings.skipStart, "skipStop": settings.skipStop,
         "sampler": settings.sampler, "schedule": settings.schedule, "weightCacheGB": settings.weightCacheGB]]
+    if let links = settings.platoTextEncoder {
+      let selection = try links.selection()
+      try MOSSPlatoEncoderLinks.verifyDonor(URL(fileURLWithPath: links.donorDirectory))
+      try MOSSPlatoEncoderLinks.verifyKey(URL(fileURLWithPath: links.keyPath))
+      root["platoTextEncoder"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(selection))
+    }
     if let layout { root["layout"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout)) }
     if let reference, reference.enabled {
       root["sourceImage"] = ["path": reference.path, "sha256": reference.sha256, "noiseLevel": reference.noiseLevel]

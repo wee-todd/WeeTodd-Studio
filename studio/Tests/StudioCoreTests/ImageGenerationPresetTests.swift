@@ -22,6 +22,25 @@ final class ImageGenerationPresetTests: XCTestCase {
     var value = draft(.drawThings); value.guidance = 30; value.shift = 0
     XCTAssertNoThrow(try ImagePresetRecipe.capture(from: value, resolvedLibrary: library()))
   }
+  func testMOSSPlatoPresetPreservesEncoderChoiceAndUsesLocalLinks() throws {
+    var value = draft(.nativeMOSS)
+    var models = library()
+    let original = try ImagePresetRecipe.capture(from: value, resolvedLibrary: models)
+    let local = MOSSPlatoEncoderLinks(donorDirectory: "/alternate/donor", keyPath: "/alternate/ridge")
+    var entry = try XCTUnwrap(models.modelEntries.first { $0.reference.backend == "nativeMOSS" })
+    entry.reference.id += "-projected"
+    entry.binding = .nativeMOSS(transformer: "/models/moss", shared: "/models/shared", library: "/models", projected: local)
+    models.modelEntries.append(entry)
+    value.mossImage?.platoTextEncoder = local
+    let projected = try ImagePresetRecipe.capture(from: value, resolvedLibrary: models)
+    XCTAssertEqual(projected.model, entry.reference)
+    XCTAssertFalse(String(decoding: try JSONEncoder().encode(projected), as: UTF8.self).contains("/alternate"))
+    XCTAssertNil(try ImagePresetRecipe.candidate(applying: original, to: value, resolvedLibrary: models).mossImage?.platoTextEncoder)
+    XCTAssertEqual(try ImagePresetRecipe.candidate(applying: projected, to: value, resolvedLibrary: models).mossImage?.platoTextEncoder, local)
+    let fresh = try ImagePresetRecipe.candidate(applying: projected, to: draft(.nativeMOSS), resolvedLibrary: models)
+    XCTAssertEqual(fresh.mossImage?.platoTextEncoder, local)
+    XCTAssertEqual(try ImagePresetRecipe.capture(from: fresh, resolvedLibrary: models), projected)
+  }
   func testMOSSRawSkipLayerIndicesAreValidated() throws {
     var value = draft(.nativeMOSS); value.mossImage?.skipLayers = [42]
     XCTAssertThrowsError(try ImagePresetRecipe.capture(from: value, resolvedLibrary: library()))

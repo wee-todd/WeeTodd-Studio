@@ -6,6 +6,7 @@ public struct MOSSImageSettings: Codable, Equatable {
   public var transformerDirectory = ""
   public var sharedDirectory = ""
   public var libraryDirectory = ""
+  public var platoTextEncoder: MOSSPlatoEncoderLinks?
   public var variant = "sft"
   public var weightCacheGB = 0
   public var quantizationBits: Int?

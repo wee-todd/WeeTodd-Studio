@@ -38,6 +38,11 @@ public struct MOSSRunReceipt: Codable, Sendable {
   public var generationMode: String?
   public var sourceReconstruction: MOSSSourceReceipt?
   public var conditioningMode: String?
+  public var conditioningPeakMLXBytes: Int?
+  public var peakRSSThroughConditioningBytes: Int?
+  public var peakFootprintThroughConditioningBytes: Int64?
+  public var textEncoderSHA256: String?
+  public var projectionKeySHA256: String?
   public var regionalContexts: [MOSSRegionalContextReceipt]?
   public var arithmeticPolicy = "BF16 GEMMs, FP32 residuals/CFG/Euler, FP32 small VAE"
   public init(_ prepared: MOSSPreparedRequest) {
@@ -47,6 +52,12 @@ public struct MOSSRunReceipt: Codable, Sendable {
     normalizedRequest = request; effectivePrompt = prepared.effectivePrompt
     positiveTokens = prepared.positiveTokens.count; negativeTokens = prepared.negativeTokens?.count ?? 0
     estimatedPeakBytes = prepared.estimatedPeakBytes; retainedBlocks = prepared.retainedBlocks
+    stageTimings["preflight"] = prepared.preflightSeconds
+    if request.platoTextEncoder != nil {
+      conditioningMode = "plato-qwen35-2b-ridge"
+      textEncoderSHA256 = prepared.sourceIdentities["text_encoder"]
+      projectionKeySHA256 = prepared.sourceIdentities["plato_key"]
+    }
     if let groups = prepared.regionalContexts {
       conditioningMode = "regional-attention-v2"
       regionalContexts = groups.map { .init(group: $0.group, tokenCount: $0.tokens.count, promptSHA256: MOSSImagePreflight.digest(Data($0.group.prompt.utf8))) }
@@ -98,25 +109,48 @@ public enum MOSSImageRunner {
     if vaeRoundtrip { latents = sourceLatents! } else {
     let conditioningStart = Date()
     let embeddings = try lifetime.withStage(.conditioning) { () throws -> (MLXArray?, MLXArray?, [MLXArray]?) in
-      progress("conditioning", "Loading MOSS Qwen3.5-9B", 0.01)
-      let source = MOSSWeightSource(index: try index(shared.appendingPathComponent("text_encoder"), role: "text_encoder"), profiler: profiler, role: "qwen")
-      defer { source.release(); progress("conditioning_released", "Text encoder released", 0.12) }
-      let model = MOSSQwenTextEncoder(weights: source)
+      let native: MOSSWeightSource?
+      let projected: MOSSPlatoWeights?
+      let model: MOSSQwenTextEncoder
+      if let inputs = prepared.platoInputs {
+        progress("conditioning", "Loading Qwen3.5-2B with the MOSS ridge key", 0.01)
+        try inputs.checkUnchanged()
+        let weights = MOSSPlatoWeights(inputs, profiler: profiler)
+        native = nil; projected = weights; model = MOSSQwenTextEncoder(weights: weights)
+      } else {
+        guard prepared.request.platoTextEncoder == nil else { throw MOSSError("Missing verified MOSS projected encoder.") }
+        progress("conditioning", "Loading MOSS Qwen3.5-9B", 0.01)
+        let weights = MOSSWeightSource(index: try index(shared.appendingPathComponent("text_encoder"), role: "text_encoder"), profiler: profiler, role: "qwen")
+        native = weights; projected = nil; model = MOSSQwenTextEncoder(weights: weights)
+      }
+      defer {
+        if let native { native.release() } else { Stream.gpu.synchronize(); Memory.clearCache() }
+        progress("conditioning_released", "Text encoder released", 0.12)
+      }
+      func encoded(_ tokens: [Int], progress: @escaping (Int, Int) -> Void) throws -> MLXArray {
+        let hidden = try model.encode(tokens: tokens, progress: progress)
+        if let projected {
+          let output = try projected.project(hidden)
+          eval(output)
+          return output
+        }
+        return hidden
+      }
       var positive: MLXArray?, regional: [MLXArray]?
       if let groups = prepared.regionalContexts {
         regional = []
         for (index, group) in groups.enumerated() {
-          regional!.append(try model.encode(tokens: group.tokens) { done, total in
+          regional!.append(try encoded(group.tokens) { done, total in
             progress("conditioning", "Region \(index+1)/\(groups.count) · Qwen layer \(done)/\(total)", 0.02 + 0.05 * (Double(index)+Double(done)/Double(total))/Double(groups.count))
           })
         }
       } else {
-        positive = try model.encode(tokens: prepared.positiveTokens) { done, total in
+        positive = try encoded(prepared.positiveTokens) { done, total in
           progress("conditioning", "MOSS prompt · Qwen layer \(done)/\(total)", 0.02 + 0.05 * Double(done) / Double(total))
         }
       }
       let negative = try prepared.negativeTokens.map { tokens in
-        try model.encode(tokens: tokens) { done, total in
+        try encoded(tokens) { done, total in
           progress("conditioning", "Negative prompt · Qwen layer \(done)/\(total)", 0.07 + 0.04 * Double(done) / Double(total))
         }
       }
@@ -127,9 +161,22 @@ public enum MOSSImageRunner {
         if let negative { arrays["negative"] = negative }
         try MLX.save(arrays: arrays, url: captureDirectory.appendingPathComponent("conditioning.safetensors"))
       }
+      try projected?.inputs.checkUnchanged()
       return (positive, negative, regional)
     }
     receipt.stageTimings["conditioning"] = Date().timeIntervalSince(conditioningStart)
+    // Global text-from-noise has no prior weighted stage. Process high-water marks include preflight.
+    if prepared.request.sourceImage == nil {
+      receipt.conditioningPeakMLXBytes = Memory.peakMemory
+      var usage = rusage()
+      if getrusage(RUSAGE_SELF, &usage) == 0 { receipt.peakRSSThroughConditioningBytes = Int(usage.ru_maxrss) }
+      var info = task_vm_info_data_t()
+      var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+      let result = withUnsafeMutablePointer(to: &info) { p in
+        p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+      }
+      if result == KERN_SUCCESS { receipt.peakFootprintThroughConditioningBytes = info.ledger_phys_footprint_peak }
+    }
     let samplingStart = Date()
     latents = try lifetime.withStage(.transformer) { () throws -> MLXArray in
       progress("sampling", "Preparing MOSS transformer", 0.13)

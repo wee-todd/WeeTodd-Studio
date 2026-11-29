@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import XCTest
 import StudioCore
 @testable import WeeToddStudio
@@ -44,6 +45,91 @@ final class GenerationLibraryStoreTests: XCTestCase {
     try GenerationLibraryInventory.refreshSpecialized(index: &index, settings: .init(root: "", pythonPath: "", profilesDirectory: ""), profiles: [], flash: nil, h3: settings)
     XCTAssertFalse(index.snapshot.modelEntries.contains { $0.reference.family == "h3Regenerate" && $0.availability == .installed })
   }
+  @MainActor func testInstalledVAEOnlyMOSSLibraryCaptureImportAndPresetReopenUseProjectedBinding() async throws {
+    guard let location = ProcessInfo.processInfo.environment["WEETODD_MOSS_PLATO_LIBRARY"] else {
+      throw XCTSkip("Set WEETODD_MOSS_PLATO_LIBRARY to test the installed MOSS/2B files.")
+    }
+    let installed = URL(fileURLWithPath: location), temp = try directory()
+    let library = temp.appendingPathComponent("library"), data = temp.appendingPathComponent("app")
+    let manager = FileManager.default
+    let transformer = "WeeTodd/MOSS-Image/SFT/transformer", vae = "WeeTodd/MOSS-Image/Shared/vae"
+    let donor = H3PlatoKeySelection.Donor.qwen2B.librarySubpath
+    let key = "WeeTodd/PlatoKeys/MOSS/" + MOSSPlatoKeySelection.keyFilename
+    for subpath in [transformer, vae, donor, key] {
+      let link = library.appendingPathComponent(subpath)
+      try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try manager.createSymbolicLink(at: link, withDestinationURL: installed.appendingPathComponent(subpath))
+    }
+    let store = StudioStore(dataDirectory: data, restoreSession: false)
+    try store.setGenerationLibraryRoot(library.path)
+    await store.refreshGenerationLibrary()
+    let models = store.generationLibrary.modelEntries.filter { $0.reference.backend == "nativeMOSS" && $0.availability == .installed }
+    XCTAssertEqual(models.count, 1)
+    let entry = try XCTUnwrap(models.first)
+    guard case .nativeMOSS(_, let shared, _, let links?) = entry.binding else { return XCTFail("Missing 2B model binding") }
+    XCTAssertFalse(manager.fileExists(atPath: URL(fileURLWithPath: shared).appendingPathComponent("text_encoder").path))
+    XCTAssertFalse(manager.fileExists(atPath: URL(fileURLWithPath: shared).appendingPathComponent("tokenizer").path))
+    let inspected = try GenerationLibraryModelImport.inspect(library, profilesDirectory: data.path, preferredVariant: "sft",
+      shared: "", libraryRoot: library.path)
+    XCTAssertEqual(inspected.entry.reference, entry.reference)
+    XCTAssertEqual(inspected.entry.binding, entry.binding)
+    func emptyDraft(_ owner: StudioStore) -> DrawThingsImageDraft {
+      var draft = DrawThingsImageDraft(destination: .init(scope: .project, projectID: owner.project.id))
+      draft.selectProvider(.nativeMOSS); draft.seed = 21; draft.prompt = "A bowl of oranges"
+      return draft
+    }
+    store.imageDraft = emptyDraft(store)
+    try await store.useGenerationLibraryModel(entry.reference, for: .image, expectedTarget: store.imagePresetTargetToken())
+    XCTAssertEqual(store.imageDraft?.mossImage?.platoTextEncoder, links)
+    let captured = try store.captureImagePreset()
+    XCTAssertEqual(captured.model, entry.reference)
+    let saved = try await store.saveNewPreset(name: "VAE-only MOSS", for: .image, expectedTarget: store.imagePresetTargetToken())
+    let reopened = StudioStore(dataDirectory: data, restoreSession: false)
+    reopened.imageDraft = emptyDraft(reopened)
+    let preset = try XCTUnwrap(reopened.generationPresets.preset(id: saved.id))
+    try await reopened.applyImagePreset(preset, expectedTarget: reopened.imagePresetTargetToken())
+    XCTAssertEqual(try reopened.captureImagePreset(), captured)
+    XCTAssertEqual(reopened.imageDraft?.mossImage?.platoTextEncoder, links)
+    let bytes = try NativeMOSSImagePreparation.request(draft: XCTUnwrap(reopened.imageDraft), requestID: UUID(), seed: 21)
+    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    XCTAssertEqual(try MOSSPlatoEncoderLinks.fromRequest(request["platoTextEncoder"])?.selection(), try links.selection())
+    for name in ["text_encoder", "tokenizer"] {
+      let subpath = "WeeTodd/MOSS-Image/Shared/" + name
+      try manager.createSymbolicLink(at: library.appendingPathComponent(subpath), withDestinationURL: installed.appendingPathComponent(subpath))
+    }
+    await reopened.refreshGenerationLibrary(force: true)
+    let full = try XCTUnwrap(reopened.generationLibrary.modelEntries.first { entry in
+      if case .nativeMOSS(_, _, _, nil) = entry.binding { return entry.availability == .installed }
+      return false
+    })
+    XCTAssertEqual(full.id, GenerationLibraryFileIdentity.id("moss|" + library.appendingPathComponent(transformer).path))
+    XCTAssertEqual(try reopened.captureImagePreset().model, entry.reference)
+    try await reopened.useGenerationLibraryModel(full.reference, for: .image, expectedTarget: reopened.imagePresetTargetToken())
+    XCTAssertNil(reopened.imageDraft?.mossImage?.platoTextEncoder)
+
+  }
+
+  func testImportUsesOnlyTheChosenMOSSFamilyTransformerEvenWhenAnotherIsRemembered() throws {
+    let root = try directory(), prior = root.appendingPathComponent("previous"), current = root.appendingPathComponent("second")
+    try moss(in: prior); try moss(in: current)
+    let empty = root.appendingPathComponent("empty")
+    try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+    let path = "WeeTodd/MOSS-Image/SFT/transformer", shared = prior.appendingPathComponent("WeeTodd/MOSS-Image/Shared").path
+    var remembered = MOSSModelLinks(); remembered.sharedDirectory = shared
+    remembered.libraryDirectory = prior.path; remembered.transformerDirectories["sft:bf16"] = prior.appendingPathComponent(path).path
+    func inspect(_ source: URL) throws -> ResolvedGenerationModel? {
+      try GenerationLibraryModelImport.inspect(source, profilesDirectory: root.path, preferredVariant: "sft", shared: shared,
+        libraryRoot: prior.path, rememberedMOSS: remembered).entry.binding
+    }
+    XCTAssertThrowsError(try inspect(empty))
+    for source in [current, current.appendingPathComponent("WeeTodd/MOSS-Image"), current.appendingPathComponent(path)] {
+      guard case .nativeMOSS(let transformer, let linkedShared, let family, nil) = try inspect(source) else { return XCTFail("Missing exact imported MOSS family") }
+      XCTAssertEqual(transformer, current.appendingPathComponent(path).path)
+      XCTAssertEqual(family, current.appendingPathComponent("WeeTodd/MOSS-Image").path)
+      XCTAssertEqual(linkedShared, shared)
+    }
+  }
+
   func testImportRecognizesBaseInsteadOfUsingTheCurrentSFTSelection() throws {
     let root = try directory(), models = root.appendingPathComponent("ai-models"); try moss(in: models)
     let base = models.appendingPathComponent("WeeTodd/MOSS-Image/Base/transformer")
@@ -163,7 +249,7 @@ final class GenerationLibraryStoreTests: XCTestCase {
     let store = StudioStore(dataDirectory: root.appendingPathComponent("app"), restoreSession: false)
     try store.setGenerationLibraryRoot(models.path); await store.refreshGenerationLibrary(force: true)
     let entry = try XCTUnwrap(store.generationLibrary.modelEntries.first { $0.reference.backend == "nativeMOSS" })
-    guard case .nativeMOSS(let transformer, let shared, let family) = entry.binding else { return XCTFail("Missing MOSS binding") }
+    guard case .nativeMOSS(let transformer, let shared, let family, _) = entry.binding else { return XCTFail("Missing MOSS binding") }
     var draft = DrawThingsImageDraft(destination: .init(scope: .global, projectID: store.project.id)); draft.selectProvider(.nativeMOSS)
     draft.mossImage?.transformerDirectory = transformer; draft.mossImage?.sharedDirectory = shared; draft.mossImage?.libraryDirectory = family
     store.restoringImageWorkspace = false; store.imageDraft = draft

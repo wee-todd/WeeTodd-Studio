@@ -1,3 +1,5 @@
+import InferenceContracts
+
 // Published file identities at the Hugging Face revisions in PlatoKeyCollection.
 extension PlatoKeyInspection {
   static let releases: [PlatoKeyRelease] = [
@@ -180,7 +182,7 @@ extension PlatoKeyInspection {
       bytes: 16803084, sha256: "d18d03aceab01b7d194c990cb441dac6131d3759aaa0fe3da0e4831061c9e2f9"),
     .init(.moss, "moss_image/qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors",
       donor: "Qwen3.5-2B", target: "MOSS · Qwen3.5-9B", variant: "Ridge",
-      bytes: 16803436, sha256: "f38d9545188a600acf6d5726d6966042420f53f3e226977bbff42ed64a1b57df"),
+      bytes: Int64(MOSSPlatoKeySelection.keyBytes), sha256: MOSSPlatoKeySelection.keyDigest),
     .init(.moss, "moss_image/qwen35_9b_to_qwen35_2b_moss_image_ridge.safetensors",
       donor: "Qwen3.5-9B", target: "Qwen3.5-2B (reverse)", variant: "Ridge",
       bytes: 16803436, sha256: "e11db9c24f08085295fc637e7cc3deaa34bcb7ec5845150414af828c57baaffa"),

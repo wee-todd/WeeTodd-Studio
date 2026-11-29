@@ -2,8 +2,19 @@ import CryptoKit
 import CoreFoundation
 import Foundation
 import ImageIO
+import InferenceContracts
 
 public enum NativeMOSSImageResult {
+  public static func validateTextEncoder(_ result: [String: Any], expected: MOSSPlatoEncoderLinks?) throws {
+    let encoded = (result["normalizedRequest"] as? [String: Any])?["platoTextEncoder"]
+    if expected == nil && encoded == nil { return }
+    guard let expected, let encoded = encoded as? [String: String],
+      let data = try? JSONSerialization.data(withJSONObject: encoded),
+      let admitted = try? JSONDecoder().decode(MOSSPlatoKeySelection.self, from: data),
+      try admitted == expected.selection() else {
+      throw StudioError.invalid("The MOSS worker did not confirm the selected text encoder. Check Settings with the current native worker.")
+    }
+  }
   public static func validateRegionalControl(_ result: [String:Any], required: Bool) throws {
     guard required else { return }
     let request = result["normalizedRequest"] as? [String:Any]

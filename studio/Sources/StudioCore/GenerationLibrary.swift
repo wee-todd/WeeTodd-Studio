@@ -80,7 +80,7 @@ public enum GenerationLibraryAvailability: Codable, Equatable {
 public enum ResolvedGenerationModel: Codable, Equatable {
   case nativeVideo(profileID: String)
   case nativeH3Image(profileID: String, imageVAE: String)
-  case nativeMOSS(transformer: String, shared: String, library: String)
+  case nativeMOSS(transformer: String, shared: String, library: String, projected: MOSSPlatoEncoderLinks? = nil)
   case nativeQwen(manifest: String)
   case drawThings(connectionID: String, modelID: String)
   case restoration(tool: String, components: [String: String])
@@ -93,7 +93,8 @@ public enum ResolvedGenerationModel: Codable, Equatable {
     switch self {
     case .nativeVideo(let id): return id.hasPrefix("/") ? [id] : []
     case .nativeH3Image(let id, let vae): return [id, vae].filter { $0.hasPrefix("/") }
-    case .nativeMOSS(let transformer, let shared, let library): return [transformer, shared, library].filter { !$0.isEmpty }
+    case .nativeMOSS(let transformer, let shared, let library, let projected):
+      return ([transformer, shared, library] + [projected?.donorDirectory, projected?.keyPath].compactMap { $0 }).filter { !$0.isEmpty }
     case .nativeQwen(let manifest): return [manifest]
     case .restoration(_, let fields): return fields.values.filter { $0.hasPrefix("/") }
     case .ripple(let id, let adapter): return [id, adapter].filter { $0.hasPrefix("/") }

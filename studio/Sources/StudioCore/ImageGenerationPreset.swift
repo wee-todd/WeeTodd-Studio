@@ -13,7 +13,8 @@ public enum ImagePresetRecipe {
     guard let entry = library.models(for: context(draft)).first(where: { entry in
       guard entry.reference.backend == draft.executionProvider.rawValue else { return false }
       switch entry.binding {
-      case .nativeMOSS(let transformer, _, _): return transformer == draft.mossImage?.transformerDirectory
+      case .nativeMOSS(let transformer, _, _, let projected): return transformer == draft.mossImage?.transformerDirectory
+        && MOSSPlatoEncoderLinks.matches(projected, draft.mossImage?.platoTextEncoder)
         && entry.reference.variant == (draft.mossImage?.variant ?? "sft")
         && entry.reference.precision == (draft.mossImage?.quantizationBits.map { "q\($0)" } ?? "bf16")
       case .nativeH3Image(let profile, _): return profile == draft.modelID
@@ -32,6 +33,7 @@ public enum ImagePresetRecipe {
       let settings = draft.mossImage ?? .init()
       var owned = try GenerationPresetFields.capture(settings, keys: mossKeys)
       owned["skipLayers"] = try .encoded(settings.resolvedSkipLayers())
+      if settings.platoTextEncoder != nil { owned["textEncoder"] = .string("qwen35-2b-plato") }
       fields["moss"] = .object(owned)
     }
     if provider == .nativeH3 { fields["h3"] = .object(try GenerationPresetFields.capture(draft.h3Image ?? .init(), keys: h3Keys)) }
@@ -74,9 +76,10 @@ public enum ImagePresetRecipe {
     // Their presence must not lock the shared model picker to MOSS.
     var candidate = draft; candidate.provider = provider
     switch binding {
-    case .nativeMOSS(let transformer, let shared, let root):
+    case .nativeMOSS(let transformer, let shared, let root, let projected):
       if candidate.mossImage == nil { candidate.mossImage = .init() }
       candidate.mossImage?.transformerDirectory = transformer; candidate.mossImage?.sharedDirectory = shared; candidate.mossImage?.libraryDirectory = root
+      candidate.mossImage?.platoTextEncoder = projected
       candidate.mossImage?.variant = model.variant ?? "sft"
       candidate.mossImage?.quantizationBits = model.precision == "q4" ? 4 : model.precision == "q8" ? 8 : nil
       candidate.modelID = model.variant == "base" ? MOSSImageSettings.baseModelID : MOSSImageSettings.sftModelID
@@ -110,7 +113,13 @@ public enum ImagePresetRecipe {
     var fields = snapshot.fields
     let allowed = common.union(provider == .drawThings || provider == .nativeMOSS ? sampling : [])
     if provider == .nativeMOSS, let value = fields.removeValue(forKey: "moss") {
-      guard case .object(let owned) = value else { throw StudioError.invalid("Invalid MOSS preset fields.") }
+      guard case .object(var owned) = value else { throw StudioError.invalid("Invalid MOSS preset fields.") }
+      if let encoder = owned.removeValue(forKey: "textEncoder") {
+        guard encoder == .string("qwen35-2b-plato") else { throw StudioError.invalid("Unknown MOSS preset text encoder.") }
+        if candidate.mossImage?.platoTextEncoder == nil { candidate.mossImage?.platoTextEncoder = .init() }
+      } else if snapshot.adapters != nil, Set(owned.keys) == mossKeys, Set(snapshot.fields.keys) == common.union(sampling).union(["moss"]) {
+        candidate.mossImage?.platoTextEncoder = nil
+      }
       candidate.mossImage = try GenerationPresetFields.applying(owned, to: candidate.mossImage ?? .init(), allowed: mossKeys)
       if owned["skipLayers"] != nil { candidate.mossImage?.skipLayerExpression = nil }
     }
@@ -128,6 +137,7 @@ public enum ImagePresetRecipe {
     switch draft.executionProvider {
     case .nativeMOSS:
       let settings = draft.mossImage ?? .init()
+      if settings.platoTextEncoder != nil { try MOSSPlatoEncoderLinks.validateTask(draft) }
       try ImageLayoutGeometry.validateCanvas(width: draft.width, height: draft.height)
       guard draft.strength == 1, draft.sampler == nil, !draft.loras.contains(where: \.isEnabled),
         ["euler", "er_sde"].contains(settings.sampler), ["release", "simple"].contains(settings.schedule), settings.skipStart.isFinite,

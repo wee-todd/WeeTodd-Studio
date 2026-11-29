@@ -16,6 +16,7 @@ struct MOSSImageSettingsView: View {
   }
   var body: some View {
     Section("MOSS-Image") {
+      MOSSPlatoEncoderView(settings: settings)
       DisclosureGroup("Advanced model setup") {
       Picker("Model", selection: Binding(get: { settings.variant }, set: { value in
         var changed = settings
@@ -26,7 +27,7 @@ struct MOSSImageSettingsView: View {
       Text("Native Swift / MLX · text and layout generation").font(.caption).foregroundStyle(.secondary)
       HStack {
         Button("Link model library…") { chooseLibrary(download: false) }
-        Button("Download…") { chooseLibrary(download: true) }
+        Button(settings.platoTextEncoder == nil ? "Download…" : "Download full MOSS model…") { chooseLibrary(download: true) }
       }.disabled(setupTask != nil || store.operationBusy)
       if setupTask != nil {
         ProgressView(value: setupFraction)
@@ -38,7 +39,7 @@ struct MOSSImageSettingsView: View {
         Button("Choose transformer…") { chooseComponent(\.transformerDirectory) }
         TextField("Shared folder", text: binding(\.sharedDirectory, ""))
         Button("Choose shared components…") { chooseComponent(\.sharedDirectory) }
-        Text("Shared contains text_encoder, tokenizer and vae. Base and SFT reuse these files. Check Settings validates every component.").font(.caption2)
+        Text(settings.platoTextEncoder == nil ? "Shared contains text_encoder, tokenizer and vae. Base and SFT reuse these files." : "The projected encoder uses the VAE from Shared and the tokenizer from its 2B donor.").font(.caption2)
       }
       Picker("Weight cache", selection: binding(\.weightCacheGB, 0)) {
         Text("Stream weights").tag(0)
@@ -55,7 +56,7 @@ struct MOSSImageSettingsView: View {
       }
       Toggle("Enforce subject boxes", isOn: Binding(get: { settings.regionalLayout == true }, set: { value in
         binding(\.regionalLayout, nil).wrappedValue = value; store.imageEstimate = nil
-      })).disabled(store.imageDraft?.mossLayout == nil)
+      })).disabled(store.imageDraft?.mossLayout == nil || settings.platoTextEncoder != nil)
       if settings.regionalLayout == true {
         Text("Subjects use their own descriptions and boxes. Shared style comes from recognized medium, lighting and palette; edit each region for precise content.").font(.caption2).foregroundStyle(.secondary)
       }
@@ -98,7 +99,7 @@ struct MOSSImageSettingsView: View {
     if let url = folderPanel() { binding(key, "").wrappedValue = url.path }
   }
   private func scan(_ root: URL) {
-    guard let found = MOSSModelSetup.discover(root: root, variant: settings.variant) else {
+    guard let found = MOSSModelSetup.discover(root: root, variant: settings.variant, projected: settings.platoTextEncoder != nil) else {
       setupMessage = "No complete component folders found. Choose the MOSS family folder or link the two component folders directly."; return
     }
     store.applyMOSSComponentLinks(found)

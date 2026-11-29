@@ -1,5 +1,6 @@
 import Foundation
 import ImageLayout
+import InferenceContracts
 
 public struct MOSSError: Error, LocalizedError, Sendable {
   public let message: String
@@ -50,6 +51,7 @@ public struct MOSSImageRequest: Codable, Sendable {
   public var transformerDirectory: String
   public var sharedDirectory: String
   public var prompt: String
+  public var platoTextEncoder: MOSSPlatoKeySelection?
   public var layout: ImageLayoutDraft?
   public var sourceImage: MOSSReferenceImage?
   public var configuration: MOSSGenerationSettings
@@ -66,6 +68,12 @@ public struct MOSSImageRequest: Codable, Sendable {
       ["base", "sft"].contains(modelVariant), !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       prompt.utf8.count <= 1024 * 1024 else { throw MOSSError("Invalid MOSS request or prompt.") }
     try configuration.validate()
+    if let platoTextEncoder {
+      try platoTextEncoder.validate()
+      guard sourceImage == nil, configuration.regionalLayout != true else {
+        throw MOSSError("The projected MOSS encoder requires global text conditioning without a source image or regional attention.")
+      }
+    }
     if configuration.regionalLayout == true {
       guard layout != nil, sourceImage == nil else { throw MOSSError("Subject-box control requires an editable layout and generation from noise.") }
     }

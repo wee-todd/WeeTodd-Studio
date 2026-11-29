@@ -184,36 +184,22 @@ enum GenerationLibraryInventory {
     let roots = index.rootDirectory.map { [URL(fileURLWithPath: $0)] } ?? []
     for variant in ["sft", "base"] {
       var settings = MOSSImageSettings(); settings.variant = variant
-      let links = MOSSModelDiscovery.discover(query: MOSSModelQuery(settings), remembered: moss, libraries: roots)
-      for bits in [nil, 4, 8] as [Int?] {
-        settings.quantizationBits = bits
-        var query = links.applying(to: MOSSModelQuery(settings))
-        if query.transformerDirectory.isEmpty, let bits {
-          for root in roots {
-            let candidate = root.appendingPathComponent("WeeTodd/MOSS-Image/Native-Q\(bits)/\(variant.uppercased())/transformer")
-            if let marker = try? GenerationLibraryModelImport.json(candidate.appendingPathComponent("moss_quantization.json")),
-              marker["format"] as? String == "weetodd-moss-affine-v1", marker["bits"] as? Int == bits,
-              marker["groupSize"] as? Int == 64, marker["component"] as? String == "transformer" {
-              query.transformerDirectory = candidate.path; break
-            }
+      for projected in [nil, moss.platoTextEncoder ?? .init()] as [MOSSPlatoEncoderLinks?] {
+        settings.platoTextEncoder = projected
+        settings.quantizationBits = nil
+        let links = MOSSModelDiscovery.discover(query: MOSSModelQuery(settings), remembered: moss, libraries: roots)
+        for bits in [nil, 4, 8] as [Int?] {
+          settings.quantizationBits = bits
+          var query = links.applying(to: MOSSModelQuery(settings))
+          if query.transformerDirectory.isEmpty, let bits, let candidate = roots.map({
+            $0.appendingPathComponent("WeeTodd/MOSS-Image/Native-Q\(bits)/\(variant.uppercased())/transformer")
+          }).first(where: { fm.isReadableFile(atPath: $0.appendingPathComponent("moss_quantization.json").path) }) {
+            query.transformerDirectory = candidate.path
+          }
+          if let admitted = try? GenerationLibraryModelImport.moss(query) {
+            try result.registerModel(admitted.entry, alias: admitted.alias)
           }
         }
-        guard !query.transformerDirectory.isEmpty else { continue }
-        let transformer = URL(fileURLWithPath: query.transformerDirectory), shared = URL(fileURLWithPath: query.sharedDirectory)
-        var files = [transformer.appendingPathComponent("config.json").path,
-          shared.appendingPathComponent("text_encoder/config.json").path, shared.appendingPathComponent("vae/config.json").path,
-          shared.appendingPathComponent("tokenizer/tokenizer.json").path, shared.appendingPathComponent("tokenizer/tokenizer_config.json").path]
-        files += GenerationLibraryFileIdentity.componentFiles(transformer)
-        files += GenerationLibraryFileIdentity.componentFiles(shared.appendingPathComponent("text_encoder"))
-        files += GenerationLibraryFileIdentity.componentFiles(shared.appendingPathComponent("vae"))
-        for component in ["text_encoder", "vae"] {
-          let folder = shared.appendingPathComponent(component)
-          if !GenerationLibraryFileIdentity.componentFiles(folder).contains(where: { $0.hasSuffix(".safetensors") }) { files.append(folder.appendingPathComponent("model.safetensors").path) }
-        }
-        if bits != nil { files.append(transformer.appendingPathComponent("moss_quantization.json").path) }
-        try register("moss|" + query.transformerDirectory, name: "MOSS Image " + variant.uppercased() + " · " + (bits.map { "Q\($0)" } ?? "BF16"),
-          backend: "nativeMOSS", family: "moss_image", variant: variant, precision: bits.map { "q\($0)" } ?? "bf16",
-          workspaces: [.image], tasks: ["image"], binding: .nativeMOSS(transformer: query.transformerDirectory, shared: query.sharedDirectory, library: query.libraryDirectory), files: files)
       }
     }
     for profile in localProfiles where ["h3", "ltx23", "ltx25"].contains(profile.engine) {
@@ -266,13 +252,14 @@ enum GenerationLibraryInventory {
     })
     try refreshSpecialized(index: &result, settings: settings, profiles: localProfiles, flash: flash, h3: h3)
     result.refreshAvailability(models: { entry in
-      guard entry.availability == .installed, entry.identityFiles != nil, case .nativeMOSS(let transformer, let shared, let root) = entry.binding else { return entry.availability }
-      do {
-        let checked = try GenerationLibraryModelImport.inspect(URL(fileURLWithPath: transformer), profilesDirectory: settings.profilesDirectory,
-          preferredVariant: entry.reference.variant ?? "sft", shared: shared, libraryRoot: root, explicitVariant: true)
-        guard checked.entry.reference.precision == entry.reference.precision, checked.entry.reference.variant == entry.reference.variant else { return .incompatible("The MOSS variant or precision changed. Relink its current package.") }
-        return entry.availability
-      } catch { return .incompatible(error.localizedDescription) }
+      guard entry.availability == .installed, entry.identityFiles != nil,
+        case .nativeMOSS(let transformer, let shared, let root, let projected) = entry.binding else { return entry.availability }
+      var components = MOSSImageSettings()
+      components.transformerDirectory = transformer; components.sharedDirectory = shared; components.libraryDirectory = root
+      components.variant = entry.reference.variant ?? "sft"; components.platoTextEncoder = projected
+      components.quantizationBits = entry.reference.precision == "q4" ? 4 : entry.reference.precision == "q8" ? 8 : nil
+      do { _ = try GenerationLibraryModelImport.moss(MOSSModelQuery(components)); return .installed }
+      catch { return .incompatible(error.localizedDescription) }
     }, loras: { $0.availability })
     result.refreshLocalModelIdentities()
     return result

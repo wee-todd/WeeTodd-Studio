@@ -1,10 +1,98 @@
+import AppKit
 import Foundation
+import InferenceContracts
 import ImageLayout
 import StudioCore
 import XCTest
 @testable import WeeToddStudio
 
 final class MOSSImageRoutingTests: XCTestCase {
+  @MainActor func testGenerateStopsWhenTheOriginalDraftChangesDuringMOSSFolderDiscovery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var calls: [String] = []
+    let store = StudioStore(dataDirectory: directory, restoreSession: false, invocation: { command, _, _, _ in
+      calls.append(command); throw CancellationError()
+    })
+    var draft = DrawThingsImageDraft(destination: .init(scope: .project, projectID: store.project.id))
+    draft.selectProvider(.nativeMOSS); draft.prompt = "Original"; draft.seed = 42
+    let edits: [(inout DrawThingsImageDraft) -> Void] = [
+      { $0.prompt = "A newer prompt" }, { $0.seed = 43 },
+      { $0.mossLayout = .init(width: $0.width, height: $0.height, caption: $0.prompt) },
+      { $0.mossImage?.platoTextEncoder = .init() }, { $0.mossImage?.transformerDirectory = "/manually-linked" }
+    ]
+    for edit in edits {
+      store.imageDraft = draft
+      let started = expectation(description: "Discovery is reading component links")
+      let release = DispatchSemaphore(value: 0)
+      store.discoverMOSSFolders = { _, links, _ in
+        started.fulfill()
+        _ = release.wait(timeout: .now() + 5)
+        var discovered = links; discovered.sharedDirectory = "/automatic-shared"
+        discovered.transformerDirectories["sft:bf16"] = "/automatic-transformer"
+        return discovered
+      }
+      let task = Task { await store.generateMOSSImageAsset() }
+      await fulfillment(of: [started], timeout: 3)
+      var changed = draft; edit(&changed); store.imageDraft = changed
+      release.signal()
+      await task.value
+      XCTAssertEqual(store.imageDraft, changed); XCTAssertNil(store.preparedMOSSImage)
+      XCTAssertTrue(calls.isEmpty)
+    }
+  }
+
+  @MainActor func testMOSSPlatoPreviewAndGenerateUseTheSameDiscoveredGlobalLayoutEncoder() async throws {
+    guard let library = ProcessInfo.processInfo.environment["WEETODD_MOSS_PLATO_LIBRARY"] else {
+      throw XCTSkip("Set WEETODD_MOSS_PLATO_LIBRARY to check installed MOSS routing.")
+    }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var commands: [String] = [], encoders: [[String: String]] = []
+    let store = StudioStore(dataDirectory: directory, restoreSession: false, invocation: { command, _, payload, output in
+      commands.append(command)
+      let file = try XCTUnwrap(payload["recipePath"] as? String)
+      let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file))) as? [String: Any])
+      let encoder = try XCTUnwrap(request["platoTextEncoder"] as? [String: String])
+      encoders.append(encoder)
+      let config = try XCTUnwrap(request["configuration"] as? [String: Any])
+      var result: [String: Any] = ["schema": "weetodd-moss-image-result-v1", "eligibility": "allowed",
+        "fingerprint": "mock-preflight", "requestID": try XCTUnwrap(request["requestID"]), "normalizedRequest": request,
+        "seed": try XCTUnwrap(config["seed"]), "width": try XCTUnwrap(config["width"]), "height": try XCTUnwrap(config["height"])]
+      if command == "moss-native-render" {
+        XCTAssertEqual(request["expectedFingerprint"] as? String, "mock-preflight")
+        let folder = try XCTUnwrap(output), file = folder.appendingPathComponent("image.png")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,
+          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let pixels = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try pixels.write(to: file)
+        result["imagePath"] = file.path; result["imageSHA256"] = NativeHeadlessJob.hash(pixels)
+        result["effectivePrompt"] = "A vase on a table"; result["releasedStages"] = ["conditioning", "transformer", "decoding"]
+      }
+      return result
+    })
+    var draft = DrawThingsImageDraft(destination: .init(scope: .project, projectID: store.project.id))
+    draft.selectProvider(.nativeMOSS); draft.prompt = "A vase"; draft.seed = 21; draft.width = 256; draft.height = 256
+    draft.mossImage?.libraryDirectory = library
+    draft.mossLayout = .init(width: 256, height: 256, caption: draft.prompt)
+    store.imageDraft = draft; store.selectMOSSProjectedEncoder(true)
+    await store.generateMOSSImageAsset()
+    XCTAssertNil(store.error)
+    XCTAssertEqual(commands, ["moss-native-preflight", "moss-native-render"])
+    XCTAssertEqual(encoders.count, 2); XCTAssertEqual(encoders.first, encoders.last)
+    XCTAssertEqual(encoders.first?["keySHA256"], MOSSPlatoKeySelection.keyDigest)
+    let emitted = try XCTUnwrap(store.project.assets.last)
+    XCTAssertEqual(store.imagePreviewPath, emitted.path)
+    let selected = try XCTUnwrap(store.imageDraft?.mossImage?.platoTextEncoder)
+    store.selectMOSSProjectedEncoder(false)
+    XCTAssertNil(store.imageDraft?.mossImage?.platoTextEncoder)
+    store.selectMOSSProjectedEncoder(true)
+    XCTAssertEqual(store.imageDraft?.mossImage?.platoTextEncoder, selected)
+    store.reopenMOSSLayout(emitted)
+    XCTAssertEqual(try store.imageDraft?.mossImage?.platoTextEncoder?.selection(), try selected.selection())
+  }
+
   @MainActor func testCancelledMOSSRenderLeavesDraftWithoutFailureAlertOrAsset() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }

@@ -144,7 +144,7 @@ struct GenerationLibraryView: View {
           LabeledContent("Donor encoder", value: key.donor)
           LabeledContent("Target encoder", value: key.target)
           LabeledContent("Variant", value: key.variant)
-          Text(key.supportsH3TextGeneration ? "Use this key with the projected \(key.donor) encoder in an ordinary Swift H3 text-to-video clip." : "SHA-256 matches the published file. Generation support is pending qualification.")
+          Text(key.supportsH3TextGeneration ? "Use this key with the projected \(key.donor) encoder in an ordinary Swift H3 text-to-video clip." : key.supportsMOSSTextGeneration ? "Use this key with the projected Qwen3.5-2B text encoder for global MOSS image prompts." : "SHA-256 matches the published file. Generation support is pending qualification.")
             .font(.callout)
           Text(key.sha256).font(.caption.monospaced()).textSelection(.enabled)
           Link(key.publishedPath, destination: key.source)

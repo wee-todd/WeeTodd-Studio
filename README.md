@@ -73,6 +73,8 @@ Native H3 text-to-video clips can use local Qwen3.5-0.8B, Qwen3.5-2B or Qwen3.5-
 Choose the donor and projection in the clip inspector, or use the standard Qwen3-VL-32B encoder.
 [Studio setup and supported tasks](studio/README.md#models-loras-and-generation-presets)
 
+Native MOSS-Image can use the same Qwen3.5-2B donor with a MOSS-specific ridge key for global image prompts and layouts. [MOSS encoder setup](studio/README.md#native-moss-image-and-layout-canvas)
+
 For supported H3 Ref2VA and FL2VA image/keyframe jobs, **Advanced attention → Sol** offers an explicit experimental
 attention optimization. Dense remains the default, including older saved jobs. Sol can change
 video and audio, and its saved policy has strict model, adapter and sampling limits. See the

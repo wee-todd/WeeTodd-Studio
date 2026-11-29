@@ -22,6 +22,8 @@ struct PreparedMOSSImage {
     if let request = generation.nativeRequest,
       let data = try? JSONEncoder().encode(request), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let configuration = root["configuration"] as? [String: Any] {
+      do { draft.mossImage?.platoTextEncoder = try MOSSPlatoEncoderLinks.fromRequest(root["platoTextEncoder"]) }
+      catch { self.error = error.localizedDescription; return }
       draft.mossImage?.transformerDirectory = root["transformerDirectory"] as? String ?? ""
       draft.mossImage?.sharedDirectory = root["sharedDirectory"] as? String ?? ""
       draft.mossImage?.variant = root["modelVariant"] as? String ?? "sft"
@@ -51,13 +53,14 @@ struct PreparedMOSSImage {
     }
     imageDraft = draft; imagePreviewPath = nil; imageEstimate = nil; preparedMOSSImage = nil
   }
-  func prepareMOSSImageGeneration() async {
-    await resolveMOSSModelLinks()
-    guard !Task.isCancelled else { return }
-    guard let draft = imageDraft, draft.executionProvider == .nativeMOSS,
-      !operationBusy, !preparingImageRequest else { return }
+  @discardableResult func prepareMOSSImageGeneration(expectedDraft: DrawThingsImageDraft? = nil) async -> PreparedMOSSImage? {
+    let session = documentSessionID
+    guard let original = expectedDraft ?? imageDraft,
+      let draft = await resolveMOSSModelLinks(expectedDraft: original),
+      !Task.isCancelled, documentSessionID == session, imageDraft == draft,
+      !operationBusy, !preparingImageRequest else { return nil }
     preparingImageRequest = true; defer { preparingImageRequest = false }
-    let session = documentSessionID, requestID = UUID(), referenceKey = beginImageAttempt(draft)
+    let requestID = UUID(), referenceKey = beginImageAttempt(draft)
     do {
       guard draft.seed == -1 || (0...Int(UInt32.max)).contains(draft.seed) else { throw StudioError.invalid("Use a UInt32 seed or −1 for a random seed.") }
       let seed = draft.seed == -1 ? UInt32.random(in: .min ... .max) : UInt32(draft.seed)
@@ -68,26 +71,31 @@ struct PreparedMOSSImage {
         try bytes.write(to: directory.appendingPathComponent("request.json"), options: .withoutOverwriting)
         return bytes
       }.value
-      guard documentSessionID == session, imageDraft == draft else { return }
+      guard documentSessionID == session, imageDraft == draft else { return nil }
       let result = try await bridge.invoke("moss-native-preflight", runtime: runtime,
         payload: ["recipePath": directory.appendingPathComponent("request.json").path], output: directory.appendingPathComponent("preflight"))
-      guard documentSessionID == session, imageDraft == draft else { return }
+      guard documentSessionID == session, imageDraft == draft else { return nil }
       try NativeMOSSImageResult.validateIdentity(result, requestID: requestID, fingerprint: nil, seed: seed, width: draft.width, height: draft.height)
+      try NativeMOSSImageResult.validateTextEncoder(result, expected: draft.mossImage?.platoTextEncoder)
       try NativeMOSSImageResult.validateRegionalControl(result, required: draft.mossImage?.regionalLayout == true)
       guard let fingerprint = result["fingerprint"] as? String else { throw StudioError.invalid("MOSS settings were not admitted.") }
       preparedMOSSImage = .init(draft: draft, sessionID: session, requestID: requestID, seed: seed,
         request: request, directory: directory, fingerprint: fingerprint)
-      imageEstimate = result
+      imageEstimate = result; return preparedMOSSImage
     } catch is CancellationError {
       preparedMOSSImage = nil; imageEstimate = nil; notice = "MOSS settings check cancelled."
     } catch { preparedMOSSImage = nil; imageEstimate = nil; recordImageFailure(error.localizedDescription, referenceKey: referenceKey) }
+    return nil
   }
 
   func generateMOSSImageAsset() async {
-    guard let draft = imageDraft, draft.executionProvider == .nativeMOSS, !operationBusy, !preparingImageRequest else { return }
-    if preparedMOSSImage?.draft != draft || preparedMOSSImage?.sessionID != documentSessionID { await prepareMOSSImageGeneration() }
-    guard let prepared = preparedMOSSImage, prepared.draft == draft, prepared.sessionID == documentSessionID,
-      imageEstimate?["eligibility"] as? String == "allowed" else { return }
+    guard let original = imageDraft, original.executionProvider == .nativeMOSS, !operationBusy, !preparingImageRequest else { return }
+    let session = documentSessionID
+    let receipt: PreparedMOSSImage?
+    if let current = preparedMOSSImage, current.draft == original, current.sessionID == session { receipt = current }
+    else { receipt = await prepareMOSSImageGeneration(expectedDraft: original) }
+    guard let prepared = receipt, prepared.sessionID == session, documentSessionID == session,
+      let draft = imageDraft, draft == prepared.draft, imageEstimate?["eligibility"] as? String == "allowed" else { return }
     preparingImageRequest = true; defer { preparingImageRequest = false }
     let referenceKey = beginImageAttempt(draft)
     do {
@@ -97,6 +105,7 @@ struct PreparedMOSSImage {
       try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]).write(to: file, options: .atomic)
       let output = dataDirectory.appendingPathComponent("Generated Images/" + UUID().uuidString)
       let result = try await bridge.invoke("moss-native-render", runtime: runtime, payload: ["recipePath": file.path], output: output)
+      try NativeMOSSImageResult.validateTextEncoder(result, expected: draft.mossImage?.platoTextEncoder)
       let bytes = try JSONSerialization.data(withJSONObject: result)
       let image = try await Task.detached(priority: .userInitiated) {
         guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw StudioError.invalid("Invalid MOSS result.") }

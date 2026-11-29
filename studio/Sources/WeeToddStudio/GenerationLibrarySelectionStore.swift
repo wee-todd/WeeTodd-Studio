@@ -26,7 +26,7 @@ import StudioCore
       return generationLibrary.modelEntries.first { entry in
         guard entry.reference.backend == draft.executionProvider.rawValue else { return false }
         switch entry.binding {
-        case .nativeMOSS(let transformer, _, _): return transformer == draft.mossImage?.transformerDirectory
+        case .nativeMOSS(let transformer, _, _, let projected): return transformer == draft.mossImage?.transformerDirectory && MOSSPlatoEncoderLinks.matches(projected, draft.mossImage?.platoTextEncoder)
           && entry.reference.variant == draft.mossImage?.variant && entry.reference.precision == (draft.mossImage?.quantizationBits.map { "q\($0)" } ?? "bf16")
         case .nativeH3Image(let id, _): return id == draft.modelID
         case .nativeQwen(let manifest): return manifest == draft.nativeImage?.manifestPath

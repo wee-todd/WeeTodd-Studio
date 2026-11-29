@@ -36,6 +36,24 @@ import ImageLayout
       mossAnalyzerSelectionAttempt == attempt, directory.hasPrefix("/"), !directory.utf8.contains(0) else { return false }
     selectMOSSAnalyzer(directory); return true
   }
+  func selectMOSSProjectedEncoder(_ projected: Bool) {
+    guard var draft = imageDraft, draft.executionProvider == .nativeMOSS, var settings = draft.mossImage,
+      (settings.platoTextEncoder != nil) != projected else { return }
+    rememberMOSSComponents(settings)
+    if projected {
+      guard (try? MOSSPlatoEncoderLinks.validateTask(draft)) != nil else { return }
+      settings.platoTextEncoder = mossModelLinks.platoTextEncoder ?? .init()
+      settings.sharedDirectory = mossModelLinks.projectedSharedDirectory ?? settings.sharedDirectory
+    } else {
+      settings.platoTextEncoder = nil
+      if !mossModelLinks.sharedDirectory.isEmpty { settings.sharedDirectory = mossModelLinks.sharedDirectory }
+      else if !FileManager.default.isReadableFile(atPath: URL(fileURLWithPath: settings.sharedDirectory).appendingPathComponent("text_encoder/config.json").path) {
+        settings.sharedDirectory = ""
+      }
+    }
+    draft.mossImage = settings
+    imageDraft = draft; imageEstimate = nil; preparedMOSSImage = nil
+  }
   func selectMOSSPrecision(_ bits: Int?) {
     guard bits == nil || [4, 8].contains(bits!), var draft = imageDraft, draft.executionProvider == .nativeMOSS,
       var settings = draft.mossImage, settings.quantizationBits != bits else { return }
@@ -53,8 +71,10 @@ import ImageLayout
     else { settings.transformerDirectory = mossModelLinks.transformerDirectories[MOSSModelQuery(settings).profileKey] ?? "" }
     draft.mossImage = settings; imageDraft = draft; imageEstimate = nil
   }
-  func resolveMOSSModelLinks(libraries: [URL]? = nil, legacyAnalyzer: String? = nil) async {
-    guard let draft = imageDraft, draft.executionProvider == .nativeMOSS, !operationBusy else { return }
+  @discardableResult func resolveMOSSModelLinks(libraries: [URL]? = nil, legacyAnalyzer: String? = nil,
+    expectedDraft: DrawThingsImageDraft? = nil) async -> DrawThingsImageDraft? {
+    guard let draft = imageDraft, draft.executionProvider == .nativeMOSS, !operationBusy,
+      expectedDraft == nil || expectedDraft == draft else { return nil }
     let query = MOSSModelQuery(draft.mossImage ?? .init()), session = documentSessionID, key = draft.storageKey
     let attempt = UUID(); mossModelDiscoveryAttempt = attempt; mossModelDiscoveryBusy = true
     defer { if mossModelDiscoveryAttempt == attempt { mossModelDiscoveryBusy = false } }
@@ -65,11 +85,13 @@ import ImageLayout
       remembered.analyzerDirectory = legacyAnalyzer
     }
     let preferredLibrary = nativeUpscalerModelLibrary
-    let rememberedSnapshot = remembered
+    let generationRoot = libraries == nil && generationLibraryRootDirectory.hasPrefix("/") ? URL(fileURLWithPath: generationLibraryRootDirectory) : nil
+    let rememberedSnapshot = remembered, discover = discoverMOSSFolders
     let found = await Task.detached(priority: .utility) {
       var roots = libraries ?? MOSSModelDiscovery.mountedLibraries()
       if preferredLibrary.hasPrefix("/") { roots.insert(URL(fileURLWithPath: preferredLibrary), at: 0) }
-      let links = MOSSModelDiscovery.discover(query: query, remembered: rememberedSnapshot, libraries: roots)
+      if let library = generationRoot { roots.insert(library, at: 0) }
+      let links = discover(query, rememberedSnapshot, roots)
       let selected = links.applying(to: query)
       let model = URL(fileURLWithPath: links.analyzerDirectory)
       let family = !links.analyzerDirectory.isEmpty && MOSSLayoutAnalysisPreparation.compatibleModel(model)
@@ -85,7 +107,7 @@ import ImageLayout
     }.value
     guard !Task.isCancelled, mossModelDiscoveryAttempt == attempt, documentSessionID == session,
       var current = imageDraft, current.executionProvider == .nativeMOSS, current.storageKey == key,
-      MOSSModelQuery(current.mossImage ?? .init()) == query else { return }
+      MOSSModelQuery(current.mossImage ?? .init()) == query, expectedDraft == nil || expectedDraft == current else { return nil }
     var settings = current.mossImage ?? .init(); found.links.applying(to: query).apply(to: &settings)
     if settings != current.mossImage { current.mossImage = settings; imageDraft = current; imageEstimate = nil }
     var links = mossModelLinks; links.remember(MOSSModelQuery(settings))
@@ -96,5 +118,6 @@ import ImageLayout
     saveMOSSModelLinks(links)
     if mossModelLinks.analyzerDirectory == found.links.analyzerDirectory { mossAnalyzerFamily = found.family }
     mossRecommendedGemmaDirectory = found.gemma; mossSharedTokenizerAvailable = found.tokenizerReady
+    return current
   }
 }

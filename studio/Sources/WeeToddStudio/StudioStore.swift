@@ -548,6 +548,7 @@ extension Encodable {
   @Published var h3ImageVAEPath = ""
   var preparedH3Image: PreparedH3Image?
   var preparedMOSSImage: PreparedMOSSImage?
+  var discoverMOSSFolders: @Sendable (MOSSModelQuery, MOSSModelLinks, [URL]) -> MOSSModelLinks = MOSSModelDiscovery.discover
   @Published var mossModelLinks = MOSSModelLinks()
   @Published var generationLibrary = GenerationLibrarySnapshot()
   @Published var generationLibraryBusy = false

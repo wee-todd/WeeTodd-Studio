@@ -20,6 +20,8 @@ One shared Qwen3.5-9B/tokenizer/small-VAE package serves both transformers.
 **Component folders** also accepts an existing official transformer folder and
 a shared folder containing `text_encoder`, `tokenizer` and `vae`.
 
+The **Text encoder** picker also supports the published Qwen3.5-2B → MOSS 9B ridge key. Select the MLX 4-bit donor folder and MOSS-specific key for global text prompts and layouts with subject-box control off. The worker verifies the donor weights, config, tokenizer and key, then projects the normalized final 2B layer into 4,096 MOSS features for each token. Positive prompts and active negative prompts use the same choice. The projected path uses the shared VAE and the donor's tokenizer. Existing drafts open with the native 9B encoder. [Published key](https://huggingface.co/nynxz/PlatoKeys/blob/69c4f73db84c5cde2def8890da1ac06f27355ad0/moss_image/qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors) · [Studio guide](../../studio/README.md#native-moss-image-and-layout-canvas)
+
 Write the scene prompt and use the layout canvas to draw object, character and
 text regions. The inspector edits descriptions, exact words and pixel bounds.
 Drag a region, resize its handles, duplicate/delete it, or use arrow keys

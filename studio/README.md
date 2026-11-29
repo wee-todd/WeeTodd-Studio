@@ -677,7 +677,7 @@ For dialogue, start with **Trained text LoRA**. At seed 42817, the 0.8B, 2B and 
 
 The **Projected Qwen3.5** text-to-video setup presets for 0.8B, 2B and 4B accept the same text components together with the H3 task manifest directory, transformer and both VAEs. Standard profiles use Qwen3-VL-32B by default. Use the standard encoder for references, keyframes, continuations and specialized H3 modes. [0.8B key comparison](../STATUS.md#qwen35-08b-on-the-h3-dialogue-test) · [2B dialogue, timing and memory measurements](../STATUS.md#qwen35-2b-on-the-h3-dialogue-test) · [Earlier 4B key comparison](../STATUS.md#november-28-h3-trained-text-keys)
 
-Other inspected keys, including MOSS, still require their own integration. [Native text encoding and calibration roadmap](https://github.com/wee-todd/WeeTodd-Studio/issues/3)
+For MOSS-Image, the Qwen3.5-2B ridge key works with global image prompts. [MOSS encoder setup](#native-moss-image-and-layout-canvas) · [Native text encoding and calibration roadmap](https://github.com/wee-todd/WeeTodd-Studio/issues/3)
 
 Image generators, timeline clips, continuous LTX scenes, Ripple, source-movie upscaling,
 standalone restoration and finishing have a **Preset** menu. Choose a supplied recipe or a
@@ -3359,6 +3359,8 @@ prompt. Guides are editor overlays. Saved takes retain exact prompts and offer
 **Generation details… → Open layout as a new draft**.
 Saved MOSS images in the Media panel also offer **Open layout as a new draft**
 in their context menu, including takes opened from a collected project.
+
+Under **Text encoder**, leave **Qwen3.5-9B** selected for native conditioning or choose **Qwen3.5-2B · Plato’s Key** for a global prompt or a layout compiled into one prompt. Link the Qwen3.5-2B MLX 4-bit donor and the MOSS-specific `qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors`. The H3 donor folder can be reused. Studio verifies the MOSS key and uses the selected encoder for positive and active negative prompts. Use the native 9B encoder for **Enforce subject boxes** and source reconstruction. [2B donor](https://huggingface.co/mlx-community/Qwen3.5-2B-MLX-4bit/tree/93760be4f1f69842a46bc13dbdc0f19e291392a3) · [Published MOSS ridge key](https://huggingface.co/nynxz/PlatoKeys/blob/69c4f73db84c5cde2def8890da1ac06f27355ad0/moss_image/qwen35_2b_to_qwen35_9b_moss_image_ridge.safetensors)
 
 **Layout from image…** accepts a local source and analyzes it with an installed
 MLX Qwen3.5-4B or Gemma4-12B unified vision model plus Apple Vision OCR. Studio automatically
