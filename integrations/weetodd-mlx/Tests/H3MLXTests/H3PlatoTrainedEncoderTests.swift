@@ -45,6 +45,11 @@ final class H3PlatoTrainedEncoderTests: XCTestCase {
       donorVariable: "WEETODD_H3_PLATO_2B_DONOR", referenceVariable: "WEETODD_H3_PLATO_2B_TRAINED_REFERENCES", depth: 23)
   }
 
+  func testBothInstalled08BTrainedTextProjectionsAgainstReference() throws {
+    try compareTrained(releases: [(.textLoRA08B, "lora"), (.textVisionLoRA08B, "lora_vision")],
+      donorVariable: "WEETODD_H3_PLATO_08B_DONOR", referenceVariable: "WEETODD_H3_PLATO_08B_TRAINED_REFERENCES", depth: 23)
+  }
+
   private func compareTrained(releases: [(H3PlatoKeySelection.Variant, String)],
     donorVariable: String, referenceVariable: String, depth: Int) throws {
     let (donor, assets) = try locations(donorVariable: donorVariable)

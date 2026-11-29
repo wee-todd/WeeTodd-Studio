@@ -329,7 +329,7 @@ final class NativeModelDownloadsTests: XCTestCase {
     for preset in NativeModelSetup.catalog() {
       for component in preset.components {
         if component.importOnly == true {
-          XCTAssertTrue(["swift-h3-vdn8","swift-h3-vdn50","swift-h3-fast-dense","swift-h3-fast-vsa","swift-h3-plato-text", "swift-h3-plato-2b-text"].contains(preset.id))
+          XCTAssertTrue(preset.h3PlatoDonor != nil || ["swift-h3-vdn8","swift-h3-vdn50","swift-h3-fast-dense","swift-h3-fast-vsa"].contains(preset.id))
           XCTAssertTrue(["vdn_transformer","vdn_stage","vdn_input_grid","fast_dense_transformer","fast_vsa_transformer","plato_donor","plato_key","plato_sink"].contains(component.key))
           XCTAssertFalse(catalog.contains { $0.descriptor.supports(engine:preset.engine,task:preset.task,component:component.key) })
           continue

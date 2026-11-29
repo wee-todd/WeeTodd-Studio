@@ -3,15 +3,22 @@ import Foundation
 /// A saved digest identifies the fitted map, its layer taps and token alignment.
 public struct H3PlatoKeySelection: Equatable, Sendable {
   public enum Donor: String, CaseIterable, Sendable {
-    case qwen2B = "2B", qwen4B = "4B"
+    case qwen08B = "0.8B", qwen2B = "2B", qwen4B = "4B"
 
     public var modelName: String { "Qwen3.5-" + rawValue }
     public var format: String { "weetodd-h3-plato-qwen35-" + rawValue.lowercased() + "-v1" }
 
-    public var configBytes: Int { self == .qwen2B ? 3113 : 3366 }
+    public var configBytes: Int {
+      switch self {
+      case .qwen08B: 3112
+      case .qwen2B: 3113
+      case .qwen4B: 3366
+      }
+    }
 
     public var configSHA256: String {
       switch self {
+      case .qwen08B: "ba7770da23eae5ebd6827571f086e331956b33f4442a9e876fb4aa10969a6772"
       case .qwen2B: "beb7fc5a6e0405fe332821cf1a8ef7b69bb390a8c8933171647de5579debf949"
       case .qwen4B: "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa"
       }
@@ -19,6 +26,7 @@ public struct H3PlatoKeySelection: Equatable, Sendable {
 
     public var weightsBytes: UInt64 {
       switch self {
+      case .qwen08B: 625_229_487
       case .qwen2B: 1_722_271_785
       case .qwen4B: 3_034_300_695
       }
@@ -26,6 +34,7 @@ public struct H3PlatoKeySelection: Equatable, Sendable {
 
     public var weightsSHA256: String {
       switch self {
+      case .qwen08B: "f5a0d9dd3efa73510542a8023d610ff26be2b4b020d181cfc4bedaa1fcc5dd9e"
       case .qwen2B: "713fe7e5d3c3965f7106b0d0ee17615f7869c23c8d327996df8c1196fbcf07d5"
       case .qwen4B: "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db"
       }
@@ -46,18 +55,33 @@ public struct H3PlatoKeySelection: Equatable, Sendable {
   public enum Variant: String, CaseIterable, Sendable {
     case ridge, textLoRA, textVisionLoRA
     case ridge2B, textLoRA2B, textVisionLoRA2B
+    case ridge08B, textLoRA08B, textVisionLoRA08B
 
     public var donor: Donor {
       switch self {
       case .ridge, .textLoRA, .textVisionLoRA: .qwen4B
       case .ridge2B, .textLoRA2B, .textVisionLoRA2B: .qwen2B
+      case .ridge08B, .textLoRA08B, .textVisionLoRA08B: .qwen08B
       }
     }
 
-    public var isTrained: Bool { self != .ridge && self != .ridge2B }
+    private enum Fit: String { case ridge, lora, lora_vision }
+
+    private var fit: Fit {
+      switch self {
+      case .ridge, .ridge2B, .ridge08B: .ridge
+      case .textLoRA, .textLoRA2B, .textLoRA08B: .lora
+      case .textVisionLoRA, .textVisionLoRA2B, .textVisionLoRA08B: .lora_vision
+      }
+    }
+
+    public var isTrained: Bool { fit != .ridge }
 
     public var keySHA256: String {
       switch self {
+      case .ridge08B: "ac7800190af65e7dd51f6286d851c6cf362b93177106daddde1a5d744e43de34"
+      case .textLoRA08B: "79ffbfb9e2a2751a2a84cd026ef41b238c954a30fc46a22fbdb6e4dbbc23189b"
+      case .textVisionLoRA08B: "5074cc7c28f6e0a245c39f10843f1fb3e595e77091e890189ad88c5f19079822"
       case .ridge2B: "3bf309ffa40ed10fd173fe066fa1db087e2477fef92211433f22b3595c77ff97"
       case .textLoRA2B: "4a111a0f72ed155ecc5da7adb3b4dd0ea18ac09c5f2b5c148531f55826de27fa"
       case .textVisionLoRA2B: "590c4288f5824eadec2df649b9c9b3adb2d3a480bf6e7844cff3f4fc46fbeafb"
@@ -69,6 +93,9 @@ public struct H3PlatoKeySelection: Equatable, Sendable {
 
     public var fileBytes: Int {
       switch self {
+      case .ridge08B: 20_997_108
+      case .textLoRA08B: 88_517_732
+      case .textVisionLoRA08B: 156_513_044
       case .ridge2B: 41_972_740
       case .textLoRA2B: 169_532_908
       case .textVisionLoRA2B: 308_462_076
@@ -79,13 +106,7 @@ public struct H3PlatoKeySelection: Equatable, Sendable {
     }
 
     public var filename: String {
-      let kind: String
-      switch self {
-      case .ridge, .ridge2B: kind = "ridge"
-      case .textLoRA, .textLoRA2B: kind = "lora"
-      case .textVisionLoRA, .textVisionLoRA2B: kind = "lora_vision"
-      }
-      return "minimax_h3_32b_pk_" + kind + "_qwen3.5_" + donor.rawValue.lowercased() + ".safetensors"
+      "minimax_h3_32b_pk_" + fit.rawValue + "_qwen3.5_" + donor.rawValue.lowercased() + ".safetensors"
     }
 
     public init?(keySHA256: String) {

@@ -1,5 +1,30 @@
 # WeeTodd Studio implementation status
 
+## Qwen3.5-0.8B on the H3 dialogue test
+
+Qwen3.5-0.8B is the smallest donor in the publisher’s Qwen3.5 H3 key collection. Studio can use its 4-bit MLX checkpoint for independent H3 text-to-video clips with generated audio. The ridge key projects a single 1,024-wide state. The trained keys project six states from the 24-block donor into H3’s 5,120-wide text space. All 196 text tensors match byte for byte between the trained files. The larger file contains 103 additional vision tensors. [Published H3 keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5) · [Pinned 0.8B donor](https://huggingface.co/mlx-community/Qwen3.5-0.8B-MLX-4bit/tree/5d894f8cc4ef3e6c88537bf3746ed262f549da6a)
+
+The Swift worker was compared with an independently instrumented Qwen3.5 implementation using the same quantized weights. Across five projected rows, ridge had a minimum cosine similarity of 0.999917 and a maximum relative L2 error of 1.47%. Across nine aligned rows, both trained keys had a minimum cosine similarity of 0.999986 and a maximum relative L2 error of 0.57%. The trained files returned byte-identical BF16 text conditioning.
+
+At seed 42817, both trained 0.8B keys produced **“The blue cup is on the table.”** Apple SpeechTranscriber and DictationTranscriber each recovered all seven words from the generated audio without a script hint. Two independent renders with the trained keys produced identical MP4 bytes. The text-only key saves 68.0 MB on disk. Both recognizers transcribed different words from the ridge clip. For this line, choose **Trained text LoRA** in Studio.
+
+The comparison used fresh processes on an M3 Ultra with 80 GPU cores and 256 GiB of unified memory. Every job used the same prompt, seed, BF16 H3 FL2VA transformer, four Turbo Euler evaluations, FP32 video decode, 896 × 512 canvas, 124 frames at 24 fps and 32 kHz stereo output.
+
+| Same prompt and seed | 0.8B trained text | 0.8B text + vision | 0.8B ridge | 2B trained text | Native 32B Q8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SpeechTranscriber word edits out of seven | 0 | 0 | 6 | 0 | 0 |
+| Encoder weights, key and sink on disk (GiB) | 0.66 | 0.73 | 0.60 | 1.76 | 25.57 |
+| Text encoding after preflight (s) | 1.07 | 0.48 | 0.50 | 1.23 | 8.42 |
+| Full render, including preflight (s) | 289.95 | 301.27 | 303.02 | 289.65 | 301.90 |
+| Peak worker footprint through encoder release (GiB) | 0.70 | 0.70 | 0.49 | 0.91 | 1.11 |
+| Peak worker footprint for the full render (GiB) | 7.27 | 7.28 | 7.25 | 7.45 | 7.32 |
+
+SpeechTranscriber placed the 0.8B trained line at 2.10–4.14 s and the native 32B line at 2.04–4.14 s. The largest word-boundary difference was 60 ms by SpeechTranscriber and 30 ms by DictationTranscriber. Across all 124 frames, the mouth-opening correlation to native was 0.789 for trained 0.8B and 0.815 for trained 2B. For all three, the strongest correlation with the audio energy during speech occurred at a five-frame mouth lag. This measures broad timing. Individual phonemes were not scored.
+
+The full-render table records one observation per key with filesystem caches available and background CPU builds during part of the series. The two trained 0.8B keys delivered identical media 11.32 seconds apart in wall time. On an earlier run of the same native prompt and seed, 32B encoded in 2.05 s and produced the same movie. These runs do not establish a repeatable whole-render speedup.
+
+Five alternating pairs isolated the trained 0.8B and 2B encoders with warm files and a fresh process per observation. Median encoding was **0.444 s for 0.8B** (0.434–0.485 s) and **1.078 s for 2B** (1.064–1.154 s). Including validation and tokenization, the medians were 1.663 s and 2.753 s. Both encoders returned 125 rows of 5,120 BF16 features and each reproduced its own output hash in all five runs. [Studio setup](studio/README.md#models-loras-and-generation-presets)
+
 ## Qwen3.5-2B on the H3 dialogue test
 
 Studio’s independent H3 text-to-video path can run the Qwen3.5-2B affine 4-bit donor with the published ridge, trained text, and trained text + vision keys. A saved 2B recipe records the donor family and the selected key’s SHA-256. The worker verifies the pinned donor weights and configuration and projects the donor states into H3’s 5,120-wide text space. Ridge uses the normalized output after all 24 blocks. The trained keys use the original H3 vocabulary to align donor tokens and gather six fitted states at depths 0, 23, 21, 17, 13 and 7. The larger file’s vision weights are unused in these text-only renders. [Pinned 2B donor](https://huggingface.co/mlx-community/Qwen3.5-2B-MLX-4bit/tree/93760be4f1f69842a46bc13dbdc0f19e291392a3) · [Published H3 keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5)

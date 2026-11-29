@@ -103,7 +103,7 @@ final class ModelSetupTests: XCTestCase {
 
   func testNativeSetupCatalogAndRecipeWithoutPython() throws {
     let presets = NativeModelSetup.catalog()
-    XCTAssertEqual(Set(presets.map(\.id)), Set(["swift-h3-text", "swift-h3-plato-text", "swift-h3-plato-2b-text", "swift-h3-image",
+    XCTAssertEqual(Set(presets.map(\.id)), Set(["swift-h3-text", "swift-h3-plato-text", "swift-h3-plato-2b-text", "swift-h3-plato-08b-text", "swift-h3-image",
       "swift-h3-reference", "swift-h3-omni", "swift-h3-fun-control", "swift-h3-vdn8", "swift-h3-vdn50", "swift-h3-fast-dense", "swift-h3-fast-vsa", "swift-ltx25-text", "swift-ltx25-image",
       "swift-ltx25-dfr-spatial", "swift-ltx25-dfr-temporal-1", "swift-ltx25-dfr-temporal-2",
       "swift-ltx25-msr", "swift-ltx25-ingredients", "swift-ltx25-union",

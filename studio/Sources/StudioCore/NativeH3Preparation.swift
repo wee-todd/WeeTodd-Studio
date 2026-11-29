@@ -242,9 +242,7 @@ public enum NativeH3Preparation {
   private static func supported(_ recipe: [String: Any]) -> Bool {
     if recipe["plato_text_encoder"] != nil {
       guard let links = try? H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"]),
-        H3PlatoEncoderLinks.supports(recipe), let components = recipe["components"] as? [String: Any],
-        components["text_encoder"] == nil, components["processor"] == nil,
-        components["tokenizer"] as? String == URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
+        H3PlatoEncoderLinks.supports(recipe), links.matchesProjectedComponents(recipe)
       else { return false }
     }
     if recipe["fasth3_omni"] != nil {

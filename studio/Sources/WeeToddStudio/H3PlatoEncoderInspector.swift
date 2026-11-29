@@ -13,6 +13,7 @@ struct H3PlatoEncoderInspector: View {
   @AppStorage("weetodd.h3PlatoKeySHA256") private var rememberedKeySHA256 = ""
   @AppStorage("weetodd.h3PlatoSink") private var rememberedSink = ""
   @AppStorage("weetodd.h3PlatoTargetTokenizer") private var rememberedTarget = ""
+  @AppStorage("weetodd.h3Plato08BLinks") private var remembered08B = Data()
   @AppStorage("weetodd.h3Plato2BLinks") private var remembered2B = Data()
   @State private var checkingKey = false
 
@@ -22,8 +23,9 @@ struct H3PlatoEncoderInspector: View {
     if let profileLinks, profileLinks.variant?.donor == donor { set(profileLinks); return }
     let remembered: H3PlatoEncoderLinks
     switch donor {
-    case .qwen2B:
-      remembered = (try? JSONDecoder().decode(H3PlatoEncoderLinks.self, from: remembered2B))
+    case .qwen08B, .qwen2B:
+      let data = donor == .qwen08B ? remembered08B : remembered2B
+      remembered = (try? JSONDecoder().decode(H3PlatoEncoderLinks.self, from: data))
         ?? H3PlatoEncoderLinks(keySHA256: donor.ridgeKey.keySHA256)
     case .qwen4B:
       remembered = H3PlatoEncoderLinks(donorDirectory: rememberedDonor, keyPath: rememberedKey, sinkPath: rememberedSink,
@@ -65,6 +67,8 @@ struct H3PlatoEncoderInspector: View {
 
   private func rememberAndApply(_ links: H3PlatoEncoderLinks) {
     switch links.variant?.donor {
+    case .qwen08B:
+      if let data = try? JSONEncoder().encode(links) { remembered08B = data }
     case .qwen2B:
       if let data = try? JSONEncoder().encode(links) { remembered2B = data }
     case .qwen4B:

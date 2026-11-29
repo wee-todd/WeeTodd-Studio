@@ -12,6 +12,8 @@ struct H3PlatoQwenDonor {
 
     init(_ donor: H3PlatoKeySelection.Donor) {
       switch donor {
+      case .qwen08B:
+        (width, layerCount, attentionHeads, kvHeads, valueHeads) = (1024, 24, 8, 2, 16)
       case .qwen2B:
         (width, layerCount, attentionHeads, kvHeads, valueHeads) = (2048, 24, 8, 2, 16)
       case .qwen4B:

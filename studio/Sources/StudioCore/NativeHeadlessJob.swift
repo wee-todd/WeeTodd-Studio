@@ -140,7 +140,6 @@ public struct NativeHeadlessJob: Codable {
       inputs(raw)
       if recipe.engine == "h3" {
         if let links = try H3PlatoEncoderLinks.fromRecipe(raw["plato_text_encoder"]) {
-          guard H3PlatoEncoderLinks.supports(raw) else { throw StudioError.invalid("A frozen projected H3 recipe requires ordinary text-only generation.") }
           let selection = try links.resolved()
           try H3PlatoEncoderLinks.validateDonor(selection.donorDirectory, expected: selection.variant.donor)
           try h3Input(links.keyPath, links.keySHA256)
@@ -274,9 +273,15 @@ public struct NativeHeadlessJob: Codable {
           let worker = workers[recipe.engine], FileManager.default.isExecutableFile(atPath: worker) else {
           throw StudioError.invalid("A native clip requires its frozen headless recipe and executable Swift worker.")
         }
-        if ripple == nil, let selected = clip.generationSelection?.h3PlatoEncoder {
-          guard recipe.engine == "h3", let fields = document["plato_text_encoder"] as? [String: String],
-            try selected.resolved().recipe == fields else {
+        if ripple == nil {
+          let frozen = try H3PlatoEncoderLinks.fromRecipe(document["plato_text_encoder"])
+          if let frozen {
+            guard recipe.engine == "h3", H3PlatoEncoderLinks.supports(document), frozen.matchesProjectedComponents(document) else {
+              throw StudioError.invalid("A frozen projected H3 recipe requires ordinary text-only generation and the selected donor tokenizer.")
+            }
+            try H3PlatoEncoderLinks.validateTask(clip: clip, in: project)
+          }
+          if let selected = clip.generationSelection?.h3PlatoEncoder, try selected.resolved().recipe != frozen?.resolved().recipe {
             throw StudioError.invalid("The frozen H3 recipe differs from the clip’s selected projected encoder. Re-export the current edit.")
           }
         }

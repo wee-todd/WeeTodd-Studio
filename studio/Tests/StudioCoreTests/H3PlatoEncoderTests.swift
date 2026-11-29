@@ -57,6 +57,17 @@ extension NativeH3PreparationTests {
     XCTAssertNil(project.clips[0].generationSelection?.h3PlatoEncoder)
   }
 
+  func testPlatoProfileAcceptsDonorDirectorySymlink() throws {
+    let (root, _, _) = try fixture()
+    var links = try platoLinks(in: root)
+    let tokenizer = URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json")
+    let alias = root.appendingPathComponent("linked-donor")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: tokenizer.deletingLastPathComponent())
+    links.donorDirectory = alias.path
+    XCTAssertTrue(links.matchesProjectedComponents(["components": ["tokenizer": tokenizer.path]]))
+    XCTAssertFalse(links.matchesProjectedComponents(["components": ["tokenizer": root.appendingPathComponent("different.json").path]]))
+  }
+
   func testPlatoOnlyProfileRequiresExplicitChoiceAndRejectsMixedProfile() throws {
     let (root, original, runtime) = try fixture()
     let links = try platoLinks(in: root)
@@ -99,6 +110,24 @@ extension NativeH3PreparationTests {
     next.continuity = .init(mode: "motion", sourceClipID: project.clips[0].id)
     project.clips.append(next)
     XCTAssertThrowsError(try H3PlatoEncoderLinks.validateTask(clip: project.clips[0], in: project))
+  }
+
+  func testPlato08BIndependentClipCannotLeadOrFollowAContinuousScene() throws {
+    let (_, original, runtime) = try fixture()
+    var project = original
+    let links = H3PlatoEncoderLinks(donorDirectory: "/donor", keyPath: "/key", sinkPath: "/sink",
+      keySHA256: H3PlatoKeySelection.Variant.ridge08B.keySHA256)
+    project.clips[0].generationSelection?.h3PlatoEncoder = links
+    var second = project.clips[0]
+    second.id = UUID()
+    second.continuity = .init(mode: "scene", sourceClipID: project.clips[0].id)
+    project.clips.append(second)
+    for clip in project.clips {
+      XCTAssertThrowsError(try H3PlatoEncoderLinks.validateTask(clip: clip, in: project))
+      var inputs = try request(project, runtime)
+      inputs["clipID"] = clip.id.uuidString
+      XCTAssertThrowsError(try NativeH3Preparation.compose(request: inputs))
+    }
   }
 
   func testPlatoRejectsReferencesTwoStageAndMissingLinks() throws {
@@ -200,15 +229,29 @@ extension NativeH3PreparationTests {
       let key = env["WEETODD_PLATO_TEST_KEY"] else {
       throw XCTSkip("Set both test donor paths and the shared key location to verify the installed 2B profiles.")
     }
-    let family = H3PlatoKeySelection.Donor.qwen2B
+    try checkInstalledFamilyIsolation(family: .qwen2B, donor: donor, other: other, key: key)
+  }
+
+  func testInstalledPlato08BDefaultsAndDonorIsolation() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let donor = env["WEETODD_PLATO_TEST_DONOR_08B"], let other = env["WEETODD_PLATO_TEST_DONOR_2B"],
+      let four = env["WEETODD_PLATO_TEST_KEY"] else {
+      throw XCTSkip("Set the 0.8B and 2B test donor folders and the shared key location.")
+    }
+    let key = URL(fileURLWithPath: four).deletingLastPathComponent().appendingPathComponent(H3PlatoKeySelection.Variant.ridge2B.filename)
+    try checkInstalledFamilyIsolation(family: .qwen08B, donor: donor, other: other, key: key.path)
+  }
+
+  private func checkInstalledFamilyIsolation(family: H3PlatoKeySelection.Donor, donor: String, other: String, key: String) throws {
     let keys = URL(fileURLWithPath: key).deletingLastPathComponent()
     let ridge = keys.appendingPathComponent(family.ridgeKey.filename)
     let library = keys.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let fresh = H3PlatoEncoderLinks.initialSelection(library: library, remembered: .init(), donor: family)
-    XCTAssertEqual(fresh.variant, .textLoRA2B)
+    XCTAssertEqual(fresh.variant, family.trainedTextKey)
     XCTAssertEqual(fresh.donorDirectory, donor)
-    let legacy = H3PlatoEncoderLinks(donorDirectory: other, keyPath: key, sinkPath: fresh.sinkPath)
-    XCTAssertEqual(H3PlatoEncoderLinks.initialSelection(library: library, remembered: legacy), legacy)
+    let otherFamily = try XCTUnwrap(H3PlatoEncoderLinks.installedDonor(in: URL(fileURLWithPath: other)))
+    let legacy = H3PlatoEncoderLinks(donorDirectory: other, keyPath: key, sinkPath: fresh.sinkPath, keySHA256: otherFamily.ridgeKey.keySHA256)
+    XCTAssertEqual(H3PlatoEncoderLinks.initialSelection(library: library, remembered: legacy, donor: otherFamily), legacy)
     XCTAssertEqual(H3PlatoEncoderLinks.initialSelection(library: library, remembered: legacy, donor: family), fresh)
     let chosen = try fresh.selectingKey(ridge)
     XCTAssertEqual(H3PlatoEncoderLinks.initialSelection(library: library, remembered: chosen, donor: family), chosen)
@@ -223,6 +266,12 @@ extension NativeH3PreparationTests {
     var edit = original
     edit.clips[0].generationSelection?.h3PlatoEncoder = fresh
     var recipe = try XCTUnwrap(try NativeH3Preparation.compose(request: request(edit, runtime))["recipe"] as? [String: Any])
+    var editedComponents = try XCTUnwrap(recipe["components"] as? [String: Any])
+    editedComponents["tokenizer"] = URL(fileURLWithPath: other).appendingPathComponent("tokenizer.json").path
+    recipe["components"] = editedComponents
+    let mixed = NativeHeadlessJob.Recipe(engine: "h3", bytes: try JSONSerialization.data(withJSONObject: recipe), signature: "mixed-tokenizer")
+    XCTAssertThrowsError(try NativeHeadlessJob(project: edit, recipes: [edit.clips[0].id.uuidString: mixed],
+      workers: ["h3": "/usr/bin/true"], ffmpeg: "/usr/bin/true")) { XCTAssertTrue($0.localizedDescription.contains("donor tokenizer")) }
     recipe["plato_text_encoder"] = try wrong.resolved().recipe
     edit.clips[0].generationSelection?.h3PlatoEncoder = wrong
     let frozen = NativeHeadlessJob.Recipe(engine: "h3", bytes: try JSONSerialization.data(withJSONObject: recipe), signature: "mismatch")

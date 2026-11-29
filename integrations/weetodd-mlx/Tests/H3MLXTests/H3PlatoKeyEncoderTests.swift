@@ -5,6 +5,15 @@ import XCTest
 @testable import H3MLX
 
 final class H3PlatoKeyEncoderTests: XCTestCase {
+  func test08BAttentionProjectsBeyondItsResidualWidth() {
+    let geometry = H3PlatoQwenDonor.Geometry(.qwen08B)
+    XCTAssertEqual(geometry.width, 1024)
+    XCTAssertEqual(geometry.attentionWidth, 2048)
+    XCTAssertEqual(geometry.valueWidth, 2048)
+    XCTAssertEqual(geometry.convolutionWidth, 6144)
+    XCTAssertEqual(geometry.layerCount, 24)
+  }
+
   func testCenteredNonSquareProjectionAndDefaultSinkConditions() {
     // (X − [1,2]) ⋅ [[1,3,0],[-1,0,2]] × 2 + [4,5,6]
     let source = MLXArray([Float(2), 4, 3, 1], [2, 2])
@@ -73,6 +82,11 @@ final class H3PlatoKeyEncoderTests: XCTestCase {
   func testInstalled2BDonorTextWithSink() throws {
     try compareRidge(variant: .ridge2B, donorVariable: "WEETODD_H3_PLATO_2B_DONOR",
       keyVariable: "WEETODD_H3_PLATO_2B_KEY", referenceVariable: "WEETODD_H3_PLATO_2B_REFERENCE", depth: 24)
+  }
+
+  func testInstalled08BDonorTextWithSink() throws {
+    try compareRidge(variant: .ridge08B, donorVariable: "WEETODD_H3_PLATO_08B_DONOR",
+      keyVariable: "WEETODD_H3_PLATO_08B_KEY", referenceVariable: "WEETODD_H3_PLATO_08B_REFERENCE", depth: 24)
   }
 
   private func compareRidge(variant: H3PlatoKeySelection.Variant, donorVariable: String,

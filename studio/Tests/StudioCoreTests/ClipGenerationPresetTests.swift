@@ -82,13 +82,13 @@ final class ClipGenerationPresetTests: XCTestCase {
     XCTAssertEqual(adjusted.clip.generationSelection?.h3PlatoEncoder, links)
   }
 
-  func testPlato2BClipPresetRestoresEachKeyOverA4BSelection() throws {
+  func testSmallerPlatoClipPresetsRestoreEachKeyOverA4BSelection() throws {
     var source = project(.h3)
     let older = H3PlatoEncoderLinks(donorDirectory: "/four", keyPath: "/four/key", sinkPath: "/sink")
     var target = source.clips[0]
     target.generationSelection?.h3PlatoEncoder = older
-    for variant in H3PlatoKeySelection.Variant.allCases where variant.donor == .qwen2B {
-      let links = H3PlatoEncoderLinks(donorDirectory: "/two", keyPath: "/two/" + variant.filename, sinkPath: "/sink",
+    for variant in H3PlatoKeySelection.Variant.allCases where variant.donor != .qwen4B {
+      let links = H3PlatoEncoderLinks(donorDirectory: "/donors/" + variant.donor.modelName, keyPath: "/keys/" + variant.filename, sinkPath: "/sink",
         keySHA256: variant.keySHA256, targetTokenizerPath: variant.isTrained ? "/target" : nil)
       source.clips[0].generationSelection?.h3PlatoEncoder = links
       let captured = try ClipPresetRecipe.capture(from: source.clips[0], project: source, resolvedLibrary: library())

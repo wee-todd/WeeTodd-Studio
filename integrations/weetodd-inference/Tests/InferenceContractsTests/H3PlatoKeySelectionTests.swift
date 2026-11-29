@@ -20,8 +20,10 @@ final class H3PlatoKeySelectionTests: XCTestCase {
       invalid["target_tokenizer_path"] = "../target.json"
       XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
       invalid = value.recipe
-      invalid["format"] = variant.donor == .qwen2B ? H3PlatoKeySelection.Donor.qwen4B.format : H3PlatoKeySelection.Donor.qwen2B.format
-      XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
+      for other in H3PlatoKeySelection.Donor.allCases where other != variant.donor {
+        invalid["format"] = other.format
+        XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))
+      }
       invalid = value.recipe
       invalid["key_sha256"] = String(repeating: "0", count: 64)
       XCTAssertThrowsError(try H3PlatoKeySelection(recipe: invalid))

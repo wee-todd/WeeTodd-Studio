@@ -2,14 +2,30 @@ import Foundation
 import InferenceContracts
 
 public extension H3PlatoKeySelection.Donor {
-  var modelSetupPresetID: String { self == .qwen2B ? "swift-h3-plato-2b-text" : "swift-h3-plato-text" }
-  var ridgeKey: H3PlatoKeySelection.Variant { self == .qwen2B ? .ridge2B : .ridge }
-  var trainedTextKey: H3PlatoKeySelection.Variant { self == .qwen2B ? .textLoRA2B : .textLoRA }
-  var librarySubpath: String {
+  var modelSetupPresetID: String {
     switch self {
-    case .qwen2B: "WeeTodd/H3/TextEncoders/Qwen3.5-2B-MLX-4bit"
-    case .qwen4B: "WeeTodd/assistant-qualification/Qwen3.5-4B-MLX-4bit"
+    case .qwen08B: "swift-h3-plato-08b-text"
+    case .qwen2B: "swift-h3-plato-2b-text"
+    case .qwen4B: "swift-h3-plato-text"
     }
+  }
+  var ridgeKey: H3PlatoKeySelection.Variant {
+    switch self {
+    case .qwen08B: .ridge08B
+    case .qwen2B: .ridge2B
+    case .qwen4B: .ridge
+    }
+  }
+  var trainedTextKey: H3PlatoKeySelection.Variant {
+    switch self {
+    case .qwen08B: .textLoRA08B
+    case .qwen2B: .textLoRA2B
+    case .qwen4B: .textLoRA
+    }
+  }
+  var librarySubpath: String {
+    let folder = self == .qwen4B ? "WeeTodd/assistant-qualification/" : "WeeTodd/H3/TextEncoders/"
+    return folder + modelName + "-MLX-4bit"
   }
 }
 
@@ -47,10 +63,10 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   public static var targetTokenizerFilename: String { H3PlatoKeySelection.targetTokenizerFilename }
   public static func label(for variant: H3PlatoKeySelection.Variant?) -> String {
     switch variant {
-    case .ridge, .ridge2B: "Ridge"
+    case .ridge, .ridge2B, .ridge08B: "Ridge"
     case .textLoRA: "Trained text LoRA · recommended for dialogue"
-    case .textLoRA2B: "Trained text LoRA"
-    case .textVisionLoRA, .textVisionLoRA2B: "Text + vision key · text only"
+    case .textLoRA2B, .textLoRA08B: "Trained text LoRA"
+    case .textVisionLoRA, .textVisionLoRA2B, .textVisionLoRA08B: "Text + vision key · text only"
     case nil: "Unknown key"
     }
   }
@@ -130,6 +146,7 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
       donorFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: folder.appendingPathComponent($0).path) }) else { return nil }
     let donor: H3PlatoKeySelection.Donor
     switch (text["hidden_size"] as? Int, text["num_hidden_layers"] as? Int) {
+    case (1024, 24): donor = .qwen08B
     case (2048, 24): donor = .qwen2B
     case (2560, 32): donor = .qwen4B
     default: return nil
@@ -187,11 +204,20 @@ public struct H3PlatoEncoderLinks: Codable, Equatable, Sendable {
   public static func validateTask(clip: Clip, in project: StudioProject) throws {
     guard clip.engine == .h3, ["t2v", "t2va"].contains(clip.inferredTask),
       clip.attachments.allSatisfy({ $0.role == .lora }), clip.continuityMode == "independent",
-      !project.shouldSaveContinuityContext(for: clip), clip.extensionDirection.isEmpty, clip.audioDriverSelection == nil, clip.musicSource == nil,
+      !project.isContinuousSceneMember(clip), !project.shouldSaveContinuityContext(for: clip),
+      clip.extensionDirection.isEmpty, clip.audioDriverSelection == nil, clip.musicSource == nil,
       clip.generationSelection?.h3Joint == nil, clip.generationSelection?.h3MotionFidelity == nil,
       clip.generationSelection?.h3Reference == nil else {
       throw StudioError.invalid("The projected Qwen3.5 encoder requires independent text-to-video with generated audio. Choose the full encoder for references, controls, continuity or refinement.")
     }
+  }
+
+  func matchesProjectedComponents(_ recipe: [String: Any]) -> Bool {
+    guard let components = recipe["components"] as? [String: Any],
+      components["text_encoder"] == nil, components["processor"] == nil,
+      let path = components["tokenizer"] as? String, path.hasPrefix("/") else { return false }
+    let expected = URL(fileURLWithPath: donorDirectory).appendingPathComponent("tokenizer.json")
+    return expected.resolvingSymlinksInPath().standardizedFileURL == URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
   }
 
   static func supports(_ recipe: [String: Any]) -> Bool {

@@ -15,7 +15,7 @@ struct H3PlatoTextAdapter {
   init(file: SafeTensorFile, donor: H3PlatoKeySelection.Donor) throws {
     let layers = H3PlatoQwenDonor.Geometry(donor).layerCount
     let expected: [Int] = switch donor {
-    case .qwen2B: [0, -2, -4, -8, -12, -18]
+    case .qwen08B, .qwen2B: [0, -2, -4, -8, -12, -18]
     case .qwen4B: [0, -2, -5, -10, -16, -24]
     }
     guard file.metadata["alignment"] == "forced_qwen_seg", file.metadata["has_te_lora"] == "true",
