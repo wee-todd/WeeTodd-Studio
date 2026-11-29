@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Darwin
 import Foundation
+import InferenceContracts
 import CoreFoundation
 
 /// Immutable native movie jobs freeze the same headless recipes consumed by Studio and ComfyUI.
@@ -138,6 +139,15 @@ public struct NativeHeadlessJob: Codable {
       let raw = try JSONSerialization.jsonObject(with: recipe.bytes) as! [String: Any]
       inputs(raw)
       if recipe.engine == "h3" {
+        if let links = try H3PlatoEncoderLinks.fromRecipe(raw["plato_text_encoder"]) {
+          guard H3PlatoEncoderLinks.supports(raw) else { throw StudioError.invalid("A frozen projected H3 recipe requires ordinary text-only generation.") }
+          try h3Input(links.keyPath, H3PlatoKeySelection.keySHA256)
+          try h3Input(links.sinkPath, H3PlatoKeySelection.sinkSHA256)
+          for name in H3PlatoEncoderLinks.donorFiles {
+            try h3Input(URL(fileURLWithPath: links.donorDirectory).appendingPathComponent(name).path,
+              name == "model.safetensors" ? H3PlatoKeySelection.donorWeightsSHA256 : nil)
+          }
+        }
         let conditioning=raw["conditioning"] as? [String:Any]
         for input in conditioning?["inputs"] as? [[String:Any]] ?? [] {
           if let path=input["soundtrack_path"] {
@@ -257,6 +267,12 @@ public struct NativeHeadlessJob: Codable {
           document["engine"] as? String == recipe.engine,
           let worker = workers[recipe.engine], FileManager.default.isExecutableFile(atPath: worker) else {
           throw StudioError.invalid("A native clip requires its frozen headless recipe and executable Swift worker.")
+        }
+        if ripple == nil, let selected = clip.generationSelection?.h3PlatoEncoder {
+          guard recipe.engine == "h3", let fields = document["plato_text_encoder"] as? [String: String],
+            try selected.resolved().recipe == fields else {
+            throw StudioError.invalid("The frozen H3 recipe differs from the clip’s selected projected encoder. Re-export the current edit.")
+          }
         }
         if ripple == nil, let source = clip.continuity?.sourceClipID ?? clip.extensionClipID,
           recipes[source.uuidString] != nil {

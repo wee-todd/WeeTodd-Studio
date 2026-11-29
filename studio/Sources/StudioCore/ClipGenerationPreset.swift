@@ -11,7 +11,21 @@ public enum ClipPresetRecipe {
   public static func presetContext(_ clip: Clip, project: StudioProject) -> GenerationPresetContext {
     .init(workspace: .clip, task: project.isContinuousSceneMember(clip) ? "scene" : clip.inferredTask)
   }
-  private static let h3Keys: Set<String> = ["steps", "h3SamplingMethod", "h3VideoDecodePrecision", "h3AttentionPolicy"]
+  private static let previousH3Keys: Set<String> = ["steps", "h3SamplingMethod", "h3VideoDecodePrecision", "h3AttentionPolicy"]
+  private static let h3Keys = previousH3Keys.union(["h3PlatoEncoder"])
+
+  /// Captured H3 presets previously owned all four sampling fields and used the full encoder.
+  /// A partial preset or model-only selection continues to inherit its omitted fields.
+  static func effectiveFields(_ snapshot: GenerationPresetSnapshot) -> [String: GenerationPresetValue] {
+    var fields = snapshot.fields
+    if snapshot.context.workspace == .clip, snapshot.model?.backend == "h3", snapshot.adapters != nil,
+      Set(fields.keys) == ["seed", "selection"], case .object(var selection) = fields["selection"],
+      Set(selection.keys) == previousH3Keys {
+      selection["h3PlatoEncoder"] = .automatic
+      fields["selection"] = .object(selection)
+    }
+    return fields
+  }
   private static let ltxKeys: Set<String> = ["steps", "refinementSteps", "cfg", "shift", "ltx25Guidance", "ltx25DFR", "ltx25SingleStage", "ltx25DiffusionVAE"]
   private static let remoteKeys: Set<String> = ["steps", "guidanceScale", "sampler", "shift", "audioShift", "hiresFix", "hiresFixStrength"]
   public static func context(_ clip: Clip, project: StudioProject) -> GenerationLibraryContext {
@@ -101,7 +115,7 @@ public enum ClipPresetRecipe {
       candidate.drawThings?.profileID = connection; candidate.drawThings?.modelID = id; candidate.drawThings?.modelFamily = model.family
     default: throw StudioError.invalid("This model cannot run the current video task.")
     }
-    var fields = snapshot.fields
+    var fields = effectiveFields(snapshot)
     if let seed = fields.removeValue(forKey: "seed") { candidate.seed = try seed.decoded(Int.self) }
     if let negative = fields.removeValue(forKey: "negativePrompt") { candidate.negativePrompt = try negative.decoded(String.self) }
     if engine == .drawThings {
@@ -229,6 +243,7 @@ public enum ClipPresetRecipe {
       let object: [String: Any] = ["configuration": try JSONSerialization.jsonObject(with: JSONEncoder().encode(config))]
       _ = try DrawThingsConfigImport.parse(JSONSerialization.data(withJSONObject: object), operation: "video")
     }
+    if selection?.h3PlatoEncoder != nil { try H3PlatoEncoderLinks.validateTask(clip: clip, in: project) }
     guard clip.engine == .h3 || (selection?.h3Reference == nil && selection?.h3Joint == nil && selection?.h3MotionFidelity == nil) else {
       throw StudioError.invalid("This model cannot preserve the current H3 conditioning controls.")
     }

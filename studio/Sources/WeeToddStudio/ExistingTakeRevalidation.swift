@@ -15,9 +15,11 @@ import StudioCore
       if generationDescriptions[clip.id]?["studioInput"] as? String == key { continue }
       var body = try payload()
       body["clipID"] = clip.id.uuidString
-      let command = clip.usesReCaVSR ? "recavsr-native-describe" : clip.usesRelayVSR ? "relay-native-describe" : "describe-generation"
+      let projected = usesProjectedH3Encoder(clip)
+      let settings = projected ? try clipLibraryRuntime(for: clip) : runtime
+      let command = projected ? "h3-native-describe" : clip.usesReCaVSR ? "recavsr-native-describe" : clip.usesRelayVSR ? "relay-native-describe" : "describe-generation"
       var description = try await descriptionBridge.independent().invoke(
-        command, runtime: runtime, payload: body)
+        command, runtime: settings, payload: body)
       guard documentSessionID == session, project.id == projectID,
         let current = project.clips.first(where: { $0.id == clip.id }),
         generationRequestKey(for: current) == key else {

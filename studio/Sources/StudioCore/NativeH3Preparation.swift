@@ -8,7 +8,7 @@ import Foundation
 public enum NativeH3Preparation {
   private static let rootKeys: Set<String> = ["format", "engine", "candidate", "components",
     "config", "prompt", "conditioning", "ffmpeg", "block_residency", "negative_prompt",
-    "loras"]
+    "loras", "plato_text_encoder"]
   private static let componentKeys: Set<String> = ["checkpoint", "transformer", "text_encoder",
     "processor", "tokenizer", "video_vae", "audio_vae", "task", "loras",
     "vision_encoder", "allow_fl2va_weights_for_ref2va", "fun_controlnet"]
@@ -240,6 +240,13 @@ public enum NativeH3Preparation {
     return number.doubleValue.isFinite && (0...1).contains(number.doubleValue)
   }
   private static func supported(_ recipe: [String: Any]) -> Bool {
+    if recipe["plato_text_encoder"] != nil {
+      guard let links = try? H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"]),
+        H3PlatoEncoderLinks.supports(recipe), let components = recipe["components"] as? [String: Any],
+        components["text_encoder"] == nil, components["processor"] == nil,
+        components["tokenizer"] as? String == URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
+      else { return false }
+    }
     if recipe["fasth3_omni"] != nil {
       guard let ordinary = try? NativeH3OmniProfile.ordinary(recipe) else { return false }
       return supported(ordinary)
@@ -302,7 +309,9 @@ public enum NativeH3Preparation {
           modelTask == "ref2va" ? "ref2va" : modelTask == "fl2va" ? "fflf" : "t2v"),
       (conditioning["inputs"] as? [Any] ?? []).isEmpty,
       (conditioning["audio_policy"] as? String ?? "generated") == "generated" else { return false }
-    return ["transformer", "text_encoder", "tokenizer", "video_vae", "audio_vae"]
+    var required = ["transformer", "tokenizer", "video_vae", "audio_vae"]
+    if recipe["plato_text_encoder"] == nil { required.append("text_encoder") }
+    return required
       .allSatisfy { key in (components[key] as? String)?.hasPrefix("/") == true }
   }
   private static func descriptor(_ recipe: [String: Any]) -> [String: Any] {
@@ -311,7 +320,7 @@ public enum NativeH3Preparation {
     let task = (recipe["components"] as? [String: Any])?["fun_controlnet"] != nil ? "control"
       : modelTask == "ref2va" ? "ref2va" : modelTask == "fl2va" ? "fflf" : "t2v"
     let vdn=recipe["vdn"] != nil,fast=recipe["fasth3"] != nil,omni=recipe["fasth3_omni"] != nil
-    return ["samplingMethod": config["sampling_method"] as? String ?? "euler",
+    var result: [String: Any] = ["samplingMethod": config["sampling_method"] as? String ?? "euler",
       "videoDecodePrecision": config["video_decode_precision"] as? String ?? "float32",
       "videoDecodePrecisionEditable": true,
       "transformerWeightCacheGB":config["transformer_weight_cache_gb"] as? Int ?? 0,
@@ -331,6 +340,10 @@ public enum NativeH3Preparation {
       "cfgExplanation": "Guidance is distilled into H3.",
       "shiftExplanation": "Swift H3 does not expose a Shift override."],
       "presets": [["id": "custom", "name": "Custom", "description": "Use the admitted profile settings."]]]
+    if let links = try? H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"]) {
+      result["h3PlatoEncoder"] = ["donorDirectory": links.donorDirectory, "keyPath": links.keyPath, "sinkPath": links.sinkPath]
+    }
+    return result
   }
   public static func catalog(directory: String) throws -> [[String: Any]] {
     guard !directory.isEmpty else { return [] }
@@ -343,7 +356,7 @@ public enum NativeH3Preparation {
       try Task.checkCancellation()
       guard let recipe = try? profile(url.path), supported(recipe) else { return nil }
       return ["id": try canonical(url.path),
-        "name": recipe["fasth3_omni"] != nil ? "MiniMax H3 · FastH3 Omni · 8 evaluations · Experimental Swift" : recipe["fasth3"] != nil ? "MiniMax H3 · FastH3 \((recipe["fasth3"] as? [String:Any])?["variant"] as? String ?? "") · Swift" : recipe["vdn"] != nil ? "MiniMax H3 · VDN \(((recipe["config"] as? [String:Any])?["steps"] as? Int ?? 9)-1)-step · Swift" : url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " "),
+        "name": recipe["plato_text_encoder"] != nil ? "MiniMax H3 · Text to video · Projected Qwen3.5-4B" : recipe["fasth3_omni"] != nil ? "MiniMax H3 · FastH3 Omni · 8 evaluations · Experimental Swift" : recipe["fasth3"] != nil ? "MiniMax H3 · FastH3 \((recipe["fasth3"] as? [String:Any])?["variant"] as? String ?? "") · Swift" : recipe["vdn"] != nil ? "MiniMax H3 · VDN \(((recipe["config"] as? [String:Any])?["steps"] as? Int ?? 9)-1)-step · Swift" : url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " "),
         "engine": "h3", "task": (recipe["components"] as? [String: Any])?["fun_controlnet"] != nil ? "control"
           : (recipe["components"] as? [String: Any])?["task"] as? String == "ref2va"
           ? "ref2va" : (recipe["components"] as? [String: Any])?["task"] as? String == "fl2va"
@@ -365,6 +378,7 @@ public enum NativeH3Preparation {
       throw StudioError.invalid("Swift H3 does not support visual RefMods. Remove this input or explicitly select the legacy H3 renderer in Runtime Settings.")
     }
     let task = clip.inferredTask
+    if clip.generationSelection?.h3PlatoEncoder != nil { try H3PlatoEncoderLinks.validateTask(clip: clip, in: project) }
     if let policy = clip.generationSelection?.h3AttentionPolicy { try validateAttentionSelection(policy,clip:clip) }
     guard ["independent","motion"].contains(clip.continuityMode), !project.isContinuousSceneMember(clip),
       (clip.audioDriverSelection == nil || task == "a2v"), clip.musicSource == nil,
@@ -415,15 +429,24 @@ public enum NativeH3Preparation {
     let profiles = try catalog(directory: runtime["profilesDirectory"] as? String ?? "")
     let catalogTask = task == "control" ? "control" : ["ref2va", "a2v"].contains(task) ? "ref2va"
       : ["i2v", "fflf"].contains(task) ? "fflf" : "t2v"
-    guard let chosen = profiles.first(where: {
-      $0["task"] as? String == catalogTask &&
-        (clip.profileID == "auto" ? (($0["generation"] as? [String:Any])?["vdn"] as? Bool != true && ($0["generation"] as? [String:Any])?["fasth3"] as? Bool != true && ($0["generation"] as? [String:Any])?["fasth3Omni"] as? Bool != true) : $0["id"] as? String == clip.profileID)
+    guard let chosen = profiles.first(where: { entry in
+      guard entry["task"] as? String == catalogTask else { return false }
+      guard clip.profileID == "auto" else { return entry["id"] as? String == clip.profileID }
+      let generation = entry["generation"] as? [String: Any] ?? [:]
+      return generation["vdn"] as? Bool != true && generation["fasth3"] as? Bool != true
+        && generation["fasth3Omni"] as? Bool != true && (generation["h3PlatoEncoder"] == nil || selection?.h3PlatoEncoder != nil)
     }),
       let path = chosen["id"] as? String else {
       throw unsupported("no compatible \(catalogTask) profile is installed")
     }
     let recipe = try profile(path)
     guard supported(recipe) else { throw unsupported("the selected profile changed or contains unported settings") }
+    if selection?.h3PlatoEncoder != nil || recipe["plato_text_encoder"] != nil {
+      try H3PlatoEncoderLinks.validateTask(clip: clip, in: project)
+      guard motion == nil, H3PlatoEncoderLinks.supports(recipe) else {
+        throw unsupported("the projected Qwen3.5-4B encoder requires ordinary text-only H3 without FastH3, VDN or saved context")
+      }
+    }
     var policyRecipe = recipe
     var policyConfig = recipe["config"] as? [String:Any] ?? [:]
     if let policy = selection?.h3AttentionPolicy { policyConfig["attention_policy"] = policy.rawValue }
@@ -637,6 +660,14 @@ public enum NativeH3Preparation {
       throw unsupported("advanced H3 reference, LoRA and full-latent controls require the explicit MLX projection backend")
     }
     var components = recipe["components"] as! [String: Any]
+    let profileEncoder = try H3PlatoEncoderLinks.fromRecipe(recipe["plato_text_encoder"])
+    if let links = clip.generationSelection?.h3PlatoEncoder ?? profileEncoder {
+      let fields = try links.recipe()
+      recipe["plato_text_encoder"] = fields
+      components.removeValue(forKey: "text_encoder")
+      components.removeValue(forKey: "processor")
+      components["tokenizer"] = URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
+    }
     let profileLoRAs=components["loras"] as? [[Any]] ?? []
     let vdn=recipe["vdn"] != nil
     let profileStack=vdn ? nil : recipe.removeValue(forKey:"loras")
@@ -890,6 +921,9 @@ public enum NativeH3Preparation {
     let components = content["components"] as? [String: Any] ?? [:]
     var sources = [path] + components.values.compactMap { $0 as? String }.filter { $0.hasPrefix("/") }
     let inputs = (content["conditioning"] as? [String: Any])?["inputs"] as? [[String: Any]] ?? []
+    if let links = try H3PlatoEncoderLinks.fromRecipe(content["plato_text_encoder"]) {
+      sources += links.sourcePaths
+    }
     sources += inputs.compactMap { $0["path"] as? String }
     sources += inputs.compactMap { $0["soundtrack_path"] as? String }
     if let motion=content["motion_fidelity"] as? [String:Any] {sources += [motion["source_video"],motion["ffprobe"]].compactMap {$0 as? String}}

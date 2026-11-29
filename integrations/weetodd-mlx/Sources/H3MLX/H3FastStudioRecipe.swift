@@ -6,6 +6,7 @@ public enum H3FastStudioRecipe {
   public static func compile(data:Data) throws -> H3T2VARequest {
     guard data.count <= 1_048_576,
       var root = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+      root["plato_text_encoder"] == nil,
       let fast = root.removeValue(forKey:"fasth3") as? [String:Any],
       Set(fast.keys) == ["variant"],let name = fast["variant"] as? String,
       let variant = H3FastVariant(rawValue:name),

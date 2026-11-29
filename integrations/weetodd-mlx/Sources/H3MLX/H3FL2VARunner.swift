@@ -15,6 +15,9 @@ public struct H3FL2VARequest: Sendable {
   public init(base: H3T2VARequest, vision: URL,
     images: [H3StillReference], anchors: [H3PackedLayout.Anchor],
     referenceNoise: H3ReferenceNoiseControls? = nil, attentionPolicy: H3AttentionPolicy = .dense) throws {
+    guard base.platoTextEncoder == nil else {
+      throw H3CheckpointError.invalid("Projected H3 conditioning supports text-to-video only.")
+    }
     guard base.funControl == nil, base.vdn == nil, vision.isFileURL, vision.path.hasPrefix("/"),
       (1...8).contains(images.count), images.count == anchors.count,
       anchors.enumerated().allSatisfy({ index, anchor in

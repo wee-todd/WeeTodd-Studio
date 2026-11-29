@@ -310,3 +310,10 @@ def test_block_residency_is_rejected_for_other_engines(engine):
             "conditioning": {"version": 1, "task": "t2v", "inputs": []},
             "block_residency": "resident",
         })
+
+
+def test_python_preflight_rejects_projected_encoder_even_with_legacy_components():
+    from minimax_h3_mlx.native_backend import preflight_native_recipe
+
+    with pytest.raises(ValueError, match="Swift MLX"):
+        preflight_native_recipe({"engine": "h3", "plato_text_encoder": {}})

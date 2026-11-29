@@ -222,13 +222,13 @@ enum GenerationLibraryInventory {
       try register("profile|" + profile.id, name: profile.name, backend: profile.engine, family: profile.engine,
         workspaces: [.clip], tasks: (profile.generation?.supportedTasks ?? [profile.task]) + (movieModes.isEmpty ? [] : ["video_upscale"]), binding: .nativeVideo(profileID: profile.id), files: files, generation: profile.generation, movieModes: movieModes)
       if profile.engine == "h3", ["t2v", "fflf", "ref2va"].contains(profile.task), profile.generation?.vdn != true,
-        profile.generation?.fasth3 != true, profile.generation?.fasth3Omni != true {
+        profile.generation?.fasth3 != true, profile.generation?.fasth3Omni != true, profile.generation?.h3PlatoEncoder == nil {
         try register("h3-image|" + profile.id, name: profile.name + " · Image", backend: "nativeH3", family: "h3", workspaces: [.image], tasks: ["image"],
           binding: .nativeH3Image(profileID: profile.id, imageVAE: imageVAE), files: files + (imageVAE.isEmpty ? [] : [imageVAE]))
       }
     }
     for engine in ["h3", "ltx23", "ltx25"] {
-      let compatible = localProfiles.filter { $0.engine == engine }
+      let compatible = localProfiles.filter { $0.engine == engine && $0.generation?.h3PlatoEncoder == nil }
       guard !compatible.isEmpty else { continue }
       let files = Array(Set(compatible.flatMap { GenerationLibraryModelImport.profileFiles($0.id) })).sorted()
       let tasks = Array(Set(compatible.flatMap { $0.generation?.supportedTasks ?? [$0.task] })).sorted()

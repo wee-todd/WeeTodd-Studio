@@ -164,6 +164,8 @@ def preflight_native_backend(config, task, checkpoint, adapters, **kwargs):
 def preflight_native_recipe(recipe):
     if recipe.get("engine") != "h3":
         return None
+    if "plato_text_encoder" in recipe:
+        raise ValueError("Projected H3 conditioning requires the Swift MLX H3 worker")
     from wee_todd_nodes.lora import H3LoRAStack
     from wee_todd_nodes.runtime import H3GenerationConfig
 

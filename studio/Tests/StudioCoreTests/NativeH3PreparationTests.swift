@@ -563,7 +563,7 @@ func testReferenceDensitySidecarAndAudioCapMatchWorkerAdmission() throws {
     XCTAssertEqual(old["steps"] as? Int,5);XCTAssertEqual(old["sampling_method"] as? String,"euler")
   }
 
-  private func fixture() throws -> (URL, StudioProject, [String: Any]) {
+  func fixture() throws -> (URL, StudioProject, [String: Any]) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -587,7 +587,7 @@ func testReferenceDensitySidecarAndAudioCapMatchWorkerAdmission() throws {
     return (root, project, ["profilesDirectory": root.path, "ffmpegPath": "/usr/bin/true"])
   }
 
-  private func request(_ project: StudioProject, _ runtime: [String: Any]) throws -> [String: Any] {
+  func request(_ project: StudioProject, _ runtime: [String: Any]) throws -> [String: Any] {
     ["project": try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)),
       "clipID": project.clips[0].id.uuidString, "runtime": runtime]
   }

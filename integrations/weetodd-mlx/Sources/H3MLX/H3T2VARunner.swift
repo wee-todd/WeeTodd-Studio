@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import MLX
 
 /// Narrow text-to-audiovisual H3 vertical slice. It owns no movie files: a
@@ -14,6 +15,7 @@ public struct H3T2VARequest: Sendable {
   public let samplingMethod: H3SamplingMethod
   public let transformer: URL
   public let qwenPages: URL
+  public let platoTextEncoder: H3PlatoKeySelection?
   public let tokenizer: URL
   public let videoDecodeMemoryMode: H3VideoDecodeMemoryMode?
   public let videoDecodePrecision: H3VideoDecodePrecision
@@ -40,7 +42,16 @@ public struct H3T2VARequest: Sendable {
     videoDecodePrecision: H3VideoDecodePrecision = .float32,
     samplingMethod: H3SamplingMethod = .euler,
     canvasAdmission: H3CanvasAdmission = .ordinary, transformerWeightCacheGB:Int = 0,
-    stillImageMode: H3StillImageMode? = nil) throws {
+    stillImageMode: H3StillImageMode? = nil,
+    platoTextEncoder: H3PlatoKeySelection? = nil) throws {
+    if let platoTextEncoder {
+      let expected = platoTextEncoder.donorDirectory.appendingPathComponent("tokenizer.json")
+      guard expected.resolvingSymlinksInPath().standardizedFileURL == tokenizer.resolvingSymlinksInPath().standardizedFileURL,
+        stillImageMode == nil, canvasAdmission == .ordinary, funControl == nil, vdn == nil, fastVariant == nil else {
+        throw H3CheckpointError.invalid("The projected H3 encoder requires its donor tokenizer and ordinary text-to-video.")
+      }
+    }
+    self.platoTextEncoder = platoTextEncoder
     try videoDecodePrecision.validate(memoryMode: videoDecodeMemoryMode)
     guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       prompt.utf8.count <= 65_536, (2...101).contains(requestedSteps),
@@ -174,10 +185,22 @@ public enum H3T2VARunner {
     try Task.checkCancellation()
     try H3FlexAdapter.admit(adapters: request.loRAAdapters, steps: request.requestedSteps, method: request.samplingMethod,
       task: "t2va", specialized: refinement != nil || request.geometry.stillImageMode != nil || request.funControl != nil || request.vdn != nil || request.fastVariant != nil, checkpoint: request.transformer)
-    let tokenizer = try H3QwenTokenizer(url: request.tokenizer)
-    let qwen = try H3QwenRequest.text(request.prompt, tokenizer: tokenizer)
+    let textTags: [Int32]
+    if let selection = request.platoTextEncoder {
+      guard refinement == nil else {
+        throw H3CheckpointError.invalid("The projected H3 text encoder does not support latent refinement.")
+      }
+      try H3PlatoKeyEncoder.validate(donor: selection.donorDirectory, key: selection.keyURL,
+        tokenizer: request.tokenizer, sink: selection.sinkURL)
+      let ids = try H3PlatoKeyEncoder.tokenIDs(prompt: request.prompt, tokenizer: request.tokenizer)
+      textTags = [Int32](repeating: 1, count: ids.count)
+    } else {
+      let tokenizer = try H3QwenTokenizer(url: request.tokenizer)
+      textTags = try H3QwenRequest.text(request.prompt, tokenizer: tokenizer).tags
+      _ = try H3QwenCheckpointLayout.inspect(root: request.qwenPages)
+    }
     let layout = try H3PackedLayout(geometry: request.geometry,
-      textTags: qwen.tags, anchors: [])
+      textTags: textTags, anchors: [])
     let grids = try refinement?.schedules(requestedSteps: request.requestedSteps)
     let video = try grids?.video ?? H3Schedule(requestedSteps: request.requestedSteps, shift: 12, samplingMethod: request.samplingMethod)
     let audio = try grids?.audio ?? H3Schedule(requestedSteps: request.requestedSteps, shift: 3, samplingMethod: request.samplingMethod)
@@ -185,7 +208,6 @@ public enum H3T2VARunner {
     guard rows.table.count <= 128, layout.tags.count <= request.geometry.maximumPackedRows else {
       throw H3CheckpointError.invalid("H3 timestep table or packed rows exceed engine admission.")
     }
-    _ = try H3QwenCheckpointLayout.inspect(root: request.qwenPages)
     let transformer = try H3CheckpointLayout(url: request.transformer)
     guard transformer.fastVariant == request.fastVariant,
       request.fastVariant == nil || refinement == nil else {
@@ -215,7 +237,7 @@ public enum H3T2VARunner {
       _ = try H3TransformerCachePlan.inspect(checkpointURL:request.transformer,blockCount:50,budgetGB:request.transformerWeightCacheGB,adapters:request.loRAAdapters)
     }
     return Admission(geometry: request.geometry,
-      textRows: qwen.tags.count, packedRows: layout.tags.count,
+      textRows: textTags.count, packedRows: layout.tags.count,
       evaluations: video.timesteps.count, layout: layout,
       videoSchedule: video, audioSchedule: audio, rowSchedule: rows)
   }
@@ -273,10 +295,16 @@ public enum H3T2VARunner {
     var backendReport: H3BackendReport?
     let rawRows = try autoreleasepool { () throws -> ([Float], [Float]) in
       try Task.checkCancellation()
-      let conditioned = try H3QwenTextEncoder.encode(prompt: request.prompt,
-        checkpointRoot: request.qwenPages,
-        tokenizerURL: request.tokenizer) { completed, total in
-        progress("text", completed, total)
+      progress("text_encoding_started", 0, 1)
+      let conditioned: H3QwenTextEncoder.Output
+      if let selection = request.platoTextEncoder {
+        conditioned = try H3PlatoKeyEncoder.encode(prompt: request.prompt, donor: selection.donorDirectory,
+          key: selection.keyURL, tokenizer: request.tokenizer, sink: selection.sinkURL) {
+          progress("text", $0, $1)
+        }
+      } else {
+        conditioned = try H3QwenTextEncoder.encode(prompt: request.prompt, checkpointRoot: request.qwenPages,
+          tokenizerURL: request.tokenizer) { progress("text", $0, $1) }
       }
       guard conditioned.tags == Array(admission.layout.tags.prefix(admission.textRows)) else {
         throw H3CheckpointError.invalid("H3 conditioner changed its admitted text rows.")

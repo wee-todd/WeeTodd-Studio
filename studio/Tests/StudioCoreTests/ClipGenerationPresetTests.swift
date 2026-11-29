@@ -55,6 +55,32 @@ final class ClipGenerationPresetTests: XCTestCase {
     if engine == .drawThings { clip.drawThings = .init(profileID: "local", modelID: "video", modelFamily: "drawThings", configuration: ["steps": .number(8), "fps": .number(24), "strength": .number(0.4), "width": .number(1536)]) }
     project.clips = [clip]; return project
   }
+  func testCapturedPrePlatoH3PresetRestoresFullEncoderWithoutMarkingItsBaselineModified() throws {
+    let bytes = Data(#"""
+      {"schemaVersion":1,"context":{"workspace":"clip","task":"t2v"},"model":{"id":"h3","backend":"h3","family":"h3"},
+       "adapters":[],"fields":{"seed":42,"selection":{"steps":8,"h3SamplingMethod":null,"h3VideoDecodePrecision":null,"h3AttentionPolicy":null}}}
+      """#.utf8)
+    let previous = try JSONDecoder().decode(GenerationPresetSnapshot.self, from: bytes)
+    var edit = project(.h3)
+    edit.clips[0].seed = 42
+    let full = try ClipPresetRecipe.capture(from: edit.clips[0], project: edit, resolvedLibrary: library())
+    let baseline = PresetSelectionState(StudioGenerationPreset(name: "Full encoder", snapshot: previous))
+    XCTAssertFalse(baseline.isModified(full))
+    let links = H3PlatoEncoderLinks(donorDirectory: "/donor", keyPath: "/key", sinkPath: "/sink")
+    edit.clips[0].generationSelection?.h3PlatoEncoder = links
+    let projected = try ClipPresetRecipe.capture(from: edit.clips[0], project: edit, resolvedLibrary: library())
+    XCTAssertTrue(baseline.isModified(projected))
+    let restored = try ClipPresetRecipe.candidate(applying: previous, to: edit.clips[0], project: edit, resolvedLibrary: library())
+    XCTAssertNil(restored.clip.generationSelection?.h3PlatoEncoder)
+    XCTAssertFalse(baseline.isModified(try ClipPresetRecipe.capture(from: restored.clip, project: edit, resolvedLibrary: library())))
+
+    var partial = previous
+    partial.fields["selection"] = .object(["steps": .integer(6)])
+    let adjusted = try ClipPresetRecipe.candidate(applying: partial, to: edit.clips[0], project: edit, resolvedLibrary: library())
+    XCTAssertEqual(adjusted.clip.generationSelection?.steps, 6)
+    XCTAssertEqual(adjusted.clip.generationSelection?.h3PlatoEncoder, links)
+  }
+
   func testEveryTimelineBackendAppliesOwnedRecipeWithoutEditingProjectInputs() throws {
     for engine in [Engine.h3, .ltx23, .ltx25, .drawThings] {
       let source = project(engine), snapshot = try ClipPresetRecipe.capture(from: source.clips[0], project: source, resolvedLibrary: library())

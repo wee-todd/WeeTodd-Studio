@@ -28,9 +28,9 @@ public final class H3QwenTokenizer {
   }()
 
   init(vocabulary: [String: Int32], merges: [String], regex: String,
-    specialIDs: [String: Int32] = [:]) throws {
-    guard !vocabulary.isEmpty, vocabulary.count <= 200_000,
-      merges.count <= 200_000, specialIDs.count <= 512 else {
+    specialIDs: [String: Int32] = [:], maximumEntries: Int = 200_000) throws {
+    guard !vocabulary.isEmpty, vocabulary.count <= maximumEntries,
+      merges.count <= maximumEntries, specialIDs.count <= 512 else {
       throw H3CheckpointError.invalid("H3 Qwen vocabulary or merge count is invalid.")
     }
     self.vocabulary = vocabulary

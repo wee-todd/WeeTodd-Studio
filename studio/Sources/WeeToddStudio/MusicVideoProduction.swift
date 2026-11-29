@@ -36,6 +36,10 @@ import SwiftUI
         $0.engine != .movie && ((!$0.hasReviewedReusedTake && $0.renderedSignature != signature(for: $0))
           || !FileManager.default.fileExists(atPath: $0.sourcePath))
       }.map { $0.id.uuidString }
+      let pending = Set(body["generateIDs"] as? [String] ?? [])
+      guard !project.clips.contains(where: { pending.contains($0.id.uuidString) && usesProjectedH3Encoder($0) }) else {
+        throw StudioError.invalid("Render projected H3 clips in Studio before starting this production, or export a native headless job.")
+      }
       body["drawThingsConnections"] = try drawThingsConnections.map { try $0.object() }
       body["maxRetries"] = maxRetries; body["allowRemote"] = allowRemote
       let directory = dataDirectory.appendingPathComponent("Productions/\(UUID().uuidString)")
@@ -149,7 +153,9 @@ import SwiftUI
       var descriptions: [UUID: [String: Any]] = [:]
       for clip in updated.clips where clip.engine != .movie && clip.engine != .drawThings {
         var body = try payload(); body["project"] = try updated.object(); body["clipID"] = clip.id.uuidString
-        descriptions[clip.id] = try await descriptionBridge.invoke("describe-generation", runtime: runtime, payload: body)
+        let projected = usesProjectedH3Encoder(clip)
+        let settings = projected ? try clipLibraryRuntime(for: clip) : runtime
+        descriptions[clip.id] = try await descriptionBridge.invoke(projected ? "h3-native-describe" : "describe-generation", runtime: settings, payload: body)
         guard session == documentSessionID, project.production == saved,
           (try project.productionInputFingerprint()) == saved.inputFingerprint,
           (try productionExecutionFingerprint()) == saved.executionFingerprint else { return }

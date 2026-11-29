@@ -109,7 +109,9 @@ enum GenerationLibraryModelImport {
       } else if let object = value as? [String: Any] { for child in object.values { collect(child) } }
       else if let array = value as? [Any] { for child in array { collect(child) } }
     }
-    if let raw = try? json(URL(fileURLWithPath: path)) { collect(raw["components"] ?? [:]); collect(raw["loras"] ?? [:]); collect(raw["config"] ?? [:]) }
+    if let raw = try? json(URL(fileURLWithPath: path)) { collect(raw["components"] ?? [:]); collect(raw["loras"] ?? [:]); collect(raw["config"] ?? [:])
+      if let links = try? H3PlatoEncoderLinks.fromRecipe(raw["plato_text_encoder"]) { files += links.sourcePaths }
+    }
     return Array(Set(files)).sorted()
   }
   static func json(_ file: URL) throws -> [String: Any] {

@@ -669,9 +669,13 @@ capability limits and execution adapters. Browsing does not download, convert or
 
 In **Advanced setup**, choose **Inspect Plato’s Key…** and select a local safetensors file.
 Studio verifies its SHA-256 against the published H3 and MOSS key catalogs and shows the donor,
-target, variant and pinned source. This release supports inspection only. Use
+target, variant and pinned source. Use
 `WeeToddCLI models inspect-plato-key --source FILE` for the same result as JSON.
-The [native text encoding and calibration roadmap](https://github.com/wee-todd/WeeTodd-Studio/issues/3) tracks generation support.
+For an independent **H3 text-to-video** clip with generated audio, choose **Text encoder → Qwen3.5-4B · Plato’s Key** in the clip inspector. Link the 4-bit donor folder, the H3 ridge key and the first-token sink. Selecting the key also finds the sink when both are in the same folder. Keep the donor’s own `config.json`, `tokenizer.json` and `model.safetensors` together. Studio verifies the released files before inference. [4-bit donor](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/tree/32f3e8ecf65426fc3306969496342d504bfa13f3) · [H3 ridge key](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/blob/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5/minimax_h3_32b_pk_ridge_qwen3.5_4b.safetensors) · [First-token sink](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders/blob/dd1d07a4c02fac7a7e31c6055598c9c18a69ac5d/keys/h3_qwen32b_token0_sink.safetensors)
+
+The **MiniMax H3 · Projected Qwen3.5-4B · Text to video** model setup preset also works with the donor, key, sink, H3 task manifest directory, transformer and both VAEs. Existing standard profiles default to Qwen3-VL-32B. Use the standard encoder for references, keyframes, continuations and specialized H3 modes. In the same-seed speech test, transcription recovered all seven scripted words with 32B and recorded three edits with 4B. Choose 32B when the spoken wording matters. [Measured speed, memory and mouth timing](../STATUS.md#november-28-h3-text-generation-with-platos-key)
+
+Other inspected keys, including MOSS, still require their own integration. [Native text encoding and calibration roadmap](https://github.com/wee-todd/WeeTodd-Studio/issues/3)
 
 Image generators, timeline clips, continuous LTX scenes, Ripple, source-movie upscaling,
 standalone restoration and finishing have a **Preset** menu. Choose a supplied recipe or a

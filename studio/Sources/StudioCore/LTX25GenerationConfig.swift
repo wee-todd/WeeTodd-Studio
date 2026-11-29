@@ -73,7 +73,7 @@ public struct LTX25GenerationConfig: Codable, Equatable, Identifiable {
   public func validate() throws {
     guard !id.isEmpty, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       name.count <= 120, selection.h3SamplingMethod == nil, selection.h3Reference == nil,
-      selection.h3Joint == nil, selection.h3MotionFidelity == nil,
+      selection.h3PlatoEncoder == nil, selection.h3Joint == nil, selection.h3MotionFidelity == nil,
       selection.h3VideoDecodePrecision == nil, selection.h3AttentionPolicy == nil,
       selection.h3TransformerWeightCacheGB == nil,
       componentBindingID == nil || componentBindingID?.hasPrefix("/") == true else {

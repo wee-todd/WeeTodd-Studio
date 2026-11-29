@@ -120,6 +120,11 @@ struct GenerationInspector: View {
         }
       }
       if detail.showsBasic, clip.engine == .h3, store.runtime.usesNativeH3 {
+        let profileLinks = store.profiles.first { $0.id == clip.profileID }?.generation?.h3PlatoEncoder
+        let canProject = !isVDN && !isFastH3 && !isOmni && (try? H3PlatoEncoderLinks.validateTask(clip: clip, in: store.project)) != nil
+        if canProject || clip.generationSelection?.h3PlatoEncoder != nil || profileLinks != nil {
+          H3PlatoEncoderInspector(clip: clip, profileLinks: profileLinks, canSelect: canProject)
+        }
         let vdn=isVDN || isFastH3 || isOmni
         Picker("Sampler", selection: Binding(get: {
           if isH3TwoStageTurbo {return "euler"}

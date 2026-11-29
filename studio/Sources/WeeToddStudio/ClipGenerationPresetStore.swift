@@ -99,7 +99,18 @@ import StudioCore
       return family(directory) == family(root) && fields["scale"] == String((clip.generationSelection?.relayVSRScale ?? .x2).rawValue)
     }?.reference
   }
+  func usesProjectedH3Encoder(_ clip: Clip) -> Bool {
+    guard clip.engine == .h3 else { return false }
+    if clip.generationSelection?.h3PlatoEncoder != nil { return true }
+    guard clip.profileID.hasPrefix("/") else { return false }
+    if profiles.first(where: { $0.id == clip.profileID })?.generation?.h3PlatoEncoder != nil { return true }
+    let profile = try? GenerationLibraryModelImport.json(URL(fileURLWithPath: clip.profileID))
+    return profile?["plato_text_encoder"] != nil
+  }
   func clipLibraryRuntime(for clip: Clip) throws -> RuntimeSettings {
+    if !runtime.usesNativeH3, usesProjectedH3Encoder(clip) {
+      throw StudioError.invalid("Enable the Swift H3 renderer to use the projected Qwen3.5-4B text encoder.")
+    }
     var result = runtime
     guard clip.usesNativeMovieUpscaler, let model = project.generationLibraryBindings?["clip-model:" + clip.id.uuidString] else { return result }
     let tool = clip.usesReCaVSR ? RestorationPresetTool.reCaVSR : .relayVSR

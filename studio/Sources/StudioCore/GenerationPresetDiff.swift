@@ -52,7 +52,8 @@ public enum GenerationPresetDiff {
         for key in Set(Array((aObject ?? [:]).keys) + Array((bObject ?? [:]).keys)).sorted() { walk(path + "." + key, aObject?[key], bObject?[key]) }
       } else { add(path, path.replacingOccurrences(of: "fields.", with: "").replacingOccurrences(of: ".", with: " › "), a?.display, b?.display) }
     }
-    for key in Set(Array(saved.fields.keys) + Array(current.fields.keys)).sorted() { walk("fields." + key, saved.fields[key], current.fields[key]) }
+    let savedFields = ClipPresetRecipe.effectiveFields(saved), currentFields = ClipPresetRecipe.effectiveFields(current)
+    for key in Set(savedFields.keys).union(currentFields.keys).sorted() { walk("fields." + key, savedFields[key], currentFields[key]) }
     return changes
   }
 }

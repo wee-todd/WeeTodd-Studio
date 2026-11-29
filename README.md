@@ -69,6 +69,10 @@ Draw Things groups retain metadata snapshots, and structured H3 prompts receive 
 visual description. Draw Things can supply its saved prefix, with editable local overrides.
 See [LoRAs and groups](studio/README.md#loras-and-groups) for persistence and application behavior.
 
+Native H3 text-to-video clips can use Qwen3.5-4B with the published Plato’s Key ridge projection.
+The clip inspector lets you switch between this experimental donor and the standard 32B encoder.
+[Studio setup and supported tasks](studio/README.md#models-loras-and-generation-presets)
+
 For supported H3 Ref2VA and FL2VA image/keyframe jobs, **Advanced attention → Sol** offers an explicit experimental
 attention optimization. Dense remains the default, including older saved jobs. Sol can change
 video and audio, and its saved policy has strict model, adapter and sampling limits. See the

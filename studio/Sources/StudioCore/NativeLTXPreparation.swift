@@ -601,7 +601,7 @@ public enum NativeLTXPreparation {
       }
     }
     guard (guided != nil || (selection?.steps == nil && selection?.refinementSteps == nil && selection?.cfg == nil)),
-      selection?.h3SamplingMethod == nil,selection?.h3Reference == nil,selection?.h3Joint == nil,selection?.h3MotionFidelity == nil,selection?.h3AttentionPolicy == nil,
+      selection?.h3SamplingMethod == nil,selection?.h3PlatoEncoder == nil,selection?.h3Reference == nil,selection?.h3Joint == nil,selection?.h3MotionFidelity == nil,selection?.h3AttentionPolicy == nil,
       selection?.h3VideoDecodePrecision == nil,selection?.h3TransformerWeightCacheGB == nil,
       clip.attachments.allSatisfy({ $0.h3LoRA == nil && $0.h3ReferencePlacement == nil }),selection?.shift == nil,
       selection?.projectionBackend == nil, selection?.transformerBackend == nil else {

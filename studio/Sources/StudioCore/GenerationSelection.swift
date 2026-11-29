@@ -224,6 +224,7 @@ public struct GenerationSelection: Codable, Equatable {
   public var h3AttentionPolicy: NativeH3AttentionPolicy?
   public var h3TransformerWeightCacheGB:Int?
   public var h3Reference:H3ReferenceSettings?
+  public var h3PlatoEncoder: H3PlatoEncoderLinks?
   public var h3Joint:H3JointSettings?
   public var h3MotionFidelity:H3MotionFidelitySettings?
   public var ltx25DiffusionVAE:LTX25DiffusionVAESettings?
@@ -247,7 +248,7 @@ public struct GenerationSelection: Codable, Equatable {
     steps != nil || refinementSteps != nil || cfg != nil || shift != nil
       || memoryPolicy != nil || projectionBackend != nil || transformerBackend != nil
       || ltx25AdapterBinding != nil || reCaVSRSettings != nil || relayVSRScale != nil
-      || ltx25DiffusionVAE != nil || h3SamplingMethod != nil || h3VideoDecodePrecision != nil || h3AttentionPolicy != nil || h3TransformerWeightCacheGB != nil || h3Reference != nil || h3Joint != nil || h3MotionFidelity != nil || ltx25Guidance != nil || ltx25AutomaticDuration != nil || ltx25Keyframes != nil || ltx25SingleStage != nil || ltx25DFR != nil || ltx25MovieUpscale != nil
+      || ltx25DiffusionVAE != nil || h3SamplingMethod != nil || h3VideoDecodePrecision != nil || h3AttentionPolicy != nil || h3TransformerWeightCacheGB != nil || h3Reference != nil || h3PlatoEncoder != nil || h3Joint != nil || h3MotionFidelity != nil || ltx25Guidance != nil || ltx25AutomaticDuration != nil || ltx25Keyframes != nil || ltx25SingleStage != nil || ltx25DFR != nil || ltx25MovieUpscale != nil
   }
   public mutating func resetOverrides() {
     ltx25ConfigID = nil; ltx25ConfigName = nil
@@ -256,6 +257,7 @@ public struct GenerationSelection: Codable, Equatable {
     relayVSRScale = nil
     steps = nil; refinementSteps = nil; cfg = nil; shift = nil
     memoryPolicy = nil; projectionBackend = nil; transformerBackend = nil
+    h3PlatoEncoder = nil
     h3Reference=nil;h3Joint=nil;h3MotionFidelity=nil
     h3SamplingMethod = nil; h3VideoDecodePrecision = nil; h3AttentionPolicy = nil; h3TransformerWeightCacheGB = nil; ltx25Guidance = nil; ltx25AutomaticDuration = nil
     ltx25DiffusionVAE=nil
@@ -309,6 +311,7 @@ public struct GenerationDescriptor: Codable, Equatable {
   public var transformerWeightCacheGB:Int? = nil
   public var transformerWeightCacheEditable:Bool? = nil
   public var vdn: Bool? = nil
+  public var h3PlatoEncoder: H3PlatoEncoderLinks? = nil
   public var fasth3: Bool? = nil
   public var fasth3Omni: Bool? = nil
   public var dfrEnabled: Bool? = nil

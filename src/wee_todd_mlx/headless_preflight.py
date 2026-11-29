@@ -17,6 +17,7 @@ def preflight_recipe(recipe):
     if engine == "h3":
         from dataclasses import replace
 
+        from minimax_h3_mlx.native_backend import preflight_native_recipe
         from wee_todd_nodes.lora import H3LoRAStack
         from wee_todd_nodes.preflight import (
             H3ComponentSetSpec,
@@ -29,6 +30,7 @@ def preflight_recipe(recipe):
 
         from .h3_continuation_artifact import continuation_request
 
+        preflight_native_recipe(recipe)
         fields = dict(recipe["components"])
         preview = fields.pop("preview_override", None)
         spec = H3ComponentSetSpec(
@@ -36,8 +38,6 @@ def preflight_recipe(recipe):
         )
         config = H3GenerationConfig.from_recipe_fields(recipe["config"])
         config.validate()
-        from minimax_h3_mlx.native_backend import preflight_native_recipe
-        preflight_native_recipe(recipe)
         continuation = continuation_request(recipe)
         if continuation and continuation.get("source_context"):
             config = replace(config, duration_seconds=continuation["sample_duration_seconds"])

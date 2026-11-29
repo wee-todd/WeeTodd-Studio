@@ -10,6 +10,7 @@ public enum H3VDNStudioRecipe {
     }
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       let fields = root.removeValue(forKey: "vdn") as? [String: Any],
       Set(fields.keys) == ["repository", "checkpoint", "model_spec", "linear_branch",
         "default_adapter", "turbo_adapter", "schedule_points", "stage", "inference_backend"],

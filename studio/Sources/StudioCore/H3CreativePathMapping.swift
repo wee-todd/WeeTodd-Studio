@@ -1,6 +1,12 @@
 import Foundation
 extension GenerationSelection {
   mutating func mapH3CreativePaths(_ transform:(String)->String) {
+    if var links = h3PlatoEncoder {
+      if !links.donorDirectory.isEmpty { links.donorDirectory = transform(links.donorDirectory) }
+      if !links.keyPath.isEmpty { links.keyPath = transform(links.keyPath) }
+      if !links.sinkPath.isEmpty { links.sinkPath = transform(links.sinkPath) }
+      h3PlatoEncoder = links
+    }
     if let source=h3MotionFidelity?.sourceVideo {h3MotionFidelity?.sourceVideo=transform(source)}
     if let model=h3Joint?.refinement?.learnedUpscalerPath {h3Joint?.refinement?.learnedUpscalerPath=transform(model)}
     if let model=h3Joint?.twoStage?.draftTurboPath {h3Joint?.twoStage?.draftTurboPath=transform(model)}

@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 
 public struct NativeModelScanResult {
   public let candidates: [String: [String]]
@@ -272,7 +273,13 @@ public enum NativeModelSetup {
         component("omni_transformer","Pinned FastH3 Omni affine Q8 transformer",["file"]),
         component("omni_contract","Pinned official fastvideo_inference.json contract",["file"]),
         component("vision_encoder","Compatible Qwen3-VL vision source",["file","directory"])])
-    return ordinary + [h3Fun,vdn,vdn50,omni] + fast + dfr + references + [union] + controls + [crossviewIngredients] + guided + automaticDuration
+    let projected = ModelSetupPreset(id: "swift-h3-plato-text", name: "MiniMax H3 · Projected Qwen3.5-4B · Text to video",
+      engine: "h3", task: "t2v", description: "Link the installed 4-bit donor, H3 ridge key and first-token sink for experimental text-only generation.",
+      components: h3.filter { !["text_encoder", "tokenizer", "processor"].contains($0.key) } + [
+        component("plato_donor", "Qwen3.5-4B MLX 4-bit donor folder", ["directory"], importOnly: true),
+        component("plato_key", "H3 Qwen3.5-4B ridge key", ["file"], importOnly: true),
+        component("plato_sink", "H3 first-token sink", ["file"], importOnly: true)])
+    return ordinary + [projected,h3Fun,vdn,vdn50,omni] + fast + dfr + references + [union] + controls + [crossviewIngredients] + guided + automaticDuration
   }
 
   public static func recipe(preset: ModelSetupPreset, selected: [String: String],
@@ -438,9 +445,22 @@ public enum NativeModelSetup {
         "components":components,"config":config,"vdn":fields,"loras":["version":1,"adapters":adapters],
         "prompt":"A continuous scene with synchronized sound.","conditioning":conditioning]
     }
-    return ["format": "weetodd-headless-v2", "engine": preset.engine,
+    var projected: [String: String]?
+    if preset.id == "swift-h3-plato-text" {
+      guard let donor = components.removeValue(forKey: "plato_donor") as? String,
+        let key = components.removeValue(forKey: "plato_key") as? String,
+        let sink = components.removeValue(forKey: "plato_sink") as? String else {
+        throw StudioError.invalid("Link the Qwen3.5-4B donor, H3 ridge key and first-token sink.")
+      }
+      let links = H3PlatoEncoderLinks(donorDirectory: donor, keyPath: key, sinkPath: sink)
+      projected = try links.recipe()
+      components["tokenizer"] = URL(fileURLWithPath: links.donorDirectory).appendingPathComponent("tokenizer.json").path
+    }
+    var result: [String: Any] = ["format": "weetodd-headless-v2", "engine": preset.engine,
       "candidate": preset.id, "components": components, "config": config,
       "prompt": "A continuous scene with synchronized sound.", "conditioning": conditioning]
+    result["plato_text_encoder"] = projected
+    return result
   }
 
   public static func stage(_ recipe: [String: Any], directory: String) throws -> String {
@@ -541,6 +561,21 @@ private enum NativeModelInspector {
     inspectedHeader: [String: Any]? = nil) throws -> Bool {
     let directory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
     if engine == "h3" {
+      if key == "plato_key" {
+        guard !directory, url.pathExtension == "safetensors" else { return false }
+        return (try? PlatoKeyInspection.inspect(url).sha256) == H3PlatoKeySelection.keySHA256
+      }
+      if key == "plato_sink" {
+        guard !directory, (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 20_648 else { return false }
+        return try NativeHeadlessJob.fileHash(url) == H3PlatoKeySelection.sinkSHA256
+      }
+      if key == "plato_donor" {
+        guard directory, let config = try? document(url.appendingPathComponent("config.json")),
+          let text = config["text_config"] as? [String: Any], let quant = config["quantization"] as? [String: Any] else { return false }
+        return config["model_type"] as? String == "qwen3_5" && text["hidden_size"] as? Int == 2560
+          && text["num_hidden_layers"] as? Int == 32 && quant["bits"] as? Int == 4 && quant["group_size"] as? Int == 64
+          && H3PlatoEncoderLinks.donorFiles.allSatisfy { FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path) }
+      }
       if key=="omni_contract" {
         guard !directory,let size=(try? FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.int64Value,size==776 else {return false}
         let file=NativeModelDownloadFile(repo:"FastVideo/FastVideo-FastH3-Omni-8-Step-V1",revision:"53e0d26a1691aa473b6262d8196a8feb2c297df0",filename:"fastvideo_inference.json",size:776,sha256:NativeH3OmniProfile.contractSHA256,target:"fastvideo_inference.json",provider:nil)

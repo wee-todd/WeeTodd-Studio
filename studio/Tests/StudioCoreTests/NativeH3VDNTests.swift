@@ -107,7 +107,7 @@ final class NativeH3VDNTests: XCTestCase {
     let(root,_,_,_)=try fixture()
     let preset=try XCTUnwrap(NativeModelSetup.catalog().first { $0.id=="swift-h3-vdn8" })
     XCTAssertEqual(Set(preset.components.filter { $0.importOnly == true }.map(\.key)),["vdn_transformer","vdn_stage","vdn_input_grid"])
-    XCTAssertTrue(NativeModelSetup.catalog().filter { $0.id != preset.id && $0.id != "swift-h3-vdn50" && !$0.id.hasPrefix("swift-h3-fast-") }.flatMap(\.components).allSatisfy { $0.importOnly != true })
+    XCTAssertTrue(NativeModelSetup.catalog().filter { $0.id != preset.id && !["swift-h3-vdn50", "swift-h3-plato-text"].contains($0.id) && !$0.id.hasPrefix("swift-h3-fast-") }.flatMap(\.components).allSatisfy { $0.importOnly != true })
     XCTAssertTrue(NativeModelSetup.catalog().contains { $0.id=="swift-h3-vdn50" })
     var selected:[String:String]=[:]
     for field in preset.components {

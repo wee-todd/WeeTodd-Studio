@@ -1,5 +1,44 @@
 # WeeTodd Studio implementation status
 
+## November 28 H3 text generation with Plato’s Key
+
+Studio can run the released Qwen3.5-4B ridge key for independent native H3 text-to-video with generated audio.
+The Swift MLX worker tokenizes the prompt with the pinned 4-bit donor, applies the key to the final normalized
+2,560-wide states, restores the publisher’s first-token sink when required, and passes 5,120-wide rows to H3.
+The ordinary 32B text encoder remains the default. The saved recipe binds the donor and projection choice.
+[Setup and component links](studio/README.md#models-loras-and-generation-presets)
+
+For the five tokens in “A red fox jumps.” the projected BF16 rows had cosine similarity
+of 0.99961 to 1.00000 against an independent extraction using the same 4-bit weights and the publisher’s
+projection. Maximum relative L2 error was 2.80%. The first-token row matched exactly.
+This checks the port against its donor reference. The paired movie comparison below evaluates the change of encoder.
+
+On an 80-core GPU M3 Ultra with 256 GiB unified memory, two fresh instances of the same release worker
+rendered a locked close-up with the line “The blue cup is on the table.” and seed 42817. Both recipes
+used the same 896 × 512 canvas, BF16 FL2VA transformer, four-evaluation Turbo Euler schedule and FP32
+video decode. The five-second request produced 124 frames at 24 fps and 32 kHz stereo audio.
+
+| Metric | Native 32B paged Q8 | Projected 4B MLX Q4 |
+| --- | ---: | ---: |
+| Standalone preflight | 0.47 s | 2.22 s |
+| Text encoding after preflight | 8.28 s | 5.07 s |
+| Full render wall time, including its own preflight | 304.57 s | 292.34 s |
+| Peak worker footprint through encoder release | 1.12 GiB | 0.58 GiB |
+| Peak worker footprint over the full render | 7.29 GiB | 7.31 GiB |
+| Peak MLX allocation over the full render | 4.85 GiB | 4.85 GiB |
+
+Both on-device Apple recognizers (SpeechTranscriber and DictationTranscriber) recovered the 32B line exactly
+and transcribed the 4B line as “The work is on the left.” Apple Vision
+tracked the mouth in all 124 frames of each clip. Lip opening and audio energy correlated at about 0.66
+in both clips. The strongest correlation occurred with mouth movement five frames after audio for 32B
+and two frames before audio for 4B. This measures broad timing. Phoneme-level lip sync is unverified.
+
+The 4B donor cut post-preflight encoding time by 39%. Its preflight checks the 3.03 GB weight file and
+tokenizes the prompt. Each render repeats preflight in its own process. Total wall time was 4% shorter
+in this one pair, and peak full-render memory was essentially the same. Filesystem caches were warm,
+and other app components compiled on the CPU during part of the test. Use the standard encoder for
+scripted dialogue when exact wording matters.
+
 ## November 18 shared model library and editable generation presets
 
 Swift library and preset controls now cover the four image providers, native/Draw Things

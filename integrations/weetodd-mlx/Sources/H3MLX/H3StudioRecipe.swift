@@ -11,6 +11,7 @@ public enum H3StudioRecipe {
     -> H3Ref2VAStillRequest {
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       var components = root["components"] as? [String: Any],
       components["task"] as? String == "ref2va",
       components["allow_fl2va_weights_for_ref2va"] == nil ||
@@ -92,6 +93,7 @@ public enum H3StudioRecipe {
     resolveImage: (String, Bool, H3Geometry) throws -> H3StillReference) throws -> H3FL2VARequest {
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       var components = root["components"] as? [String: Any],
       components["task"] as? String == "fl2va",
       let vision = (components["vision_encoder"] as? String) ??
@@ -208,6 +210,7 @@ public enum H3StudioRecipe {
     -> H3Ref2VAStillRequest {
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       var components = root["components"] as? [String: Any],
       components["task"] as? String == "ref2va",
       components["allow_fl2va_weights_for_ref2va"] == nil ||
@@ -366,6 +369,7 @@ public enum H3StudioRecipe {
     throws -> H3Ref2VAStillRequest {
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       var components = root["components"] as? [String: Any],
       components["task"] as? String == "ref2va",
       components["allow_fl2va_weights_for_ref2va"] == nil ||
@@ -482,6 +486,7 @@ public enum H3StudioRecipe {
     resolveVideo: (String, String, H3Geometry) throws -> H3VideoReference) throws -> H3T2VARequest {
     guard data.count <= 1024 * 1024,
       var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      root["plato_text_encoder"] == nil,
       var components = root["components"] as? [String: Any],
       components["task"] as? String == "t2va",
       let checkpoint = components.removeValue(forKey: "fun_controlnet") as? String,
@@ -609,7 +614,7 @@ public enum H3StudioRecipe {
       let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
       Set(root.keys).isSubset(of: ["format", "engine", "candidate", "components",
         "config", "prompt", "conditioning", "ffmpeg", "block_residency",
-        "negative_prompt", "loras"]),
+        "negative_prompt", "loras", "plato_text_encoder"]),
       root["format"] as? String == "weetodd-headless-v2",
       root["engine"] as? String == "h3",
       oneOf(root, "negative_prompt", default: "", [""]),
@@ -624,11 +629,10 @@ public enum H3StudioRecipe {
       (component["loras"] == nil || emptyArray(component, "loras")
         || turboLoRAs(component) != nil),
       let transformer = component["transformer"] as? String,
-      let qwen = component["text_encoder"] as? String,
       let tokenizer = component["tokenizer"] as? String,
       let video = component["video_vae"] as? String,
       let audio = component["audio_vae"] as? String,
-      [transformer, qwen, tokenizer, video, audio].allSatisfy({ $0.hasPrefix("/") }),
+      [transformer, tokenizer, video, audio].allSatisfy({ $0.hasPrefix("/") }),
       let conditioning = root["conditioning"] as? [String: Any],
       Set(conditioning.keys).isSubset(of: ["version", "task", "inputs", "audio_policy"]),
       conditioning["version"] as? Int == 1,
@@ -665,6 +669,19 @@ public enum H3StudioRecipe {
       let seed = config["seed"] as? Int, (0...Int(UInt32.max)).contains(seed) else {
       throw H3CheckpointError.invalid("Swift H3 currently admits only text-to-audiovisual Euler, res_multistep or Pika Flex recipes with up to eight distinct compatible LoRAs and no unported controls.")
     }
+    let projected = try root["plato_text_encoder"].map(H3PlatoKeySelection.init(recipe:))
+    let encoderRoot: URL
+    if let projected {
+      guard component["text_encoder"] == nil, component["processor"] == nil else {
+        throw H3CheckpointError.invalid("Select one H3 encoder and use the Qwen3.5 donor tokenizer for Plato’s Key.")
+      }
+      encoderRoot = projected.donorDirectory
+    } else {
+      guard let path = component["text_encoder"] as? String, path.hasPrefix("/") else {
+        throw H3CheckpointError.invalid("The native H3 encoder requires a local Qwen3-VL-32B checkpoint directory.")
+      }
+      encoderRoot = URL(fileURLWithPath: path)
+    }
     let decodePrecision = H3VideoDecodePrecision(rawValue:
       config["video_decode_precision"] as? String ?? "float32")!
     try decodePrecision.validate(memoryMode: H3VideoDecodeMemoryMode(rawValue:
@@ -681,7 +698,7 @@ public enum H3StudioRecipe {
     return try H3T2VARequest(prompt: prompt, width: width, height: height,
       durationSeconds: duration, seed: UInt64(seed), requestedSteps: steps,
       transformer: URL(fileURLWithPath: transformer),
-      qwenPages: URL(fileURLWithPath: qwen),
+      qwenPages: encoderRoot,
       tokenizer: URL(fileURLWithPath: tokenizer),
       videoVAE: URL(fileURLWithPath: video),
       audioVAE: URL(fileURLWithPath: audio),
@@ -692,6 +709,7 @@ public enum H3StudioRecipe {
         config["memory_mode"] as? String ?? "normal"),
       videoDecodePrecision: decodePrecision,
       samplingMethod: samplingMethod, canvasAdmission: canvasAdmission,
-      transformerWeightCacheGB:try H3TransformerCachePlan.budget(config:config), stillImageMode: stillImageMode)
+      transformerWeightCacheGB:try H3TransformerCachePlan.budget(config:config), stillImageMode: stillImageMode,
+      platoTextEncoder: projected)
   }
 }

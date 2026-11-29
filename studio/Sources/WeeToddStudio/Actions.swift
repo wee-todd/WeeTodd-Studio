@@ -347,10 +347,13 @@ enum ClipState: String {
         guard !targets.contains(where: { $0.usesNativeMovieUpscaler && pending.contains($0.id.uuidString) }) else {
           throw StudioError.invalid("Upscale the pending native movie copy in Studio before exporting its headless job.")
         }
-        if nativeHeadlessEligible {
+        if nativeHeadlessEligible || (clipOnly && targets.count == 1 && targets[0].engine == .h3 && runtime.usesNativeH3 && usesProjectedH3Encoder(targets[0])) {
           try await exportNativeHeadlessJob(body: body, to: url, clipOnly: clipOnly)
           notice = "Exported native headless job. Run it with WeeToddCLI --job; Python is not required."
         } else {
+          guard !targets.contains(where: { pending.contains($0.id.uuidString) && usesProjectedH3Encoder($0) }) else {
+            throw StudioError.invalid("Projected H3 generation needs a native headless job. Export the clip with the native H3 renderer enabled or render it in Studio first.")
+          }
           guard !(clipOnly ? project.clips.filter { $0.id == clipID } : project.clips).contains(where: { $0.videoProcessing != nil }) else {
             throw StudioError.invalid("Upscale recipe export currently requires native H3/LTX 2.5 or imported takes. Other engines can generate and upscale in Studio; the legacy exporter cannot execute this processing step.")
           }

@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import XCTest
 @testable import H3MLX
 
@@ -119,6 +120,37 @@ final class H3StudioRecipeTests: XCTestCase {
     return try JSONSerialization.data(withJSONObject: ["format": "weetodd-headless-v2",
       "engine": "h3", "prompt": "A person walks", "components": paths,
       "config": config, "conditioning": conditioning])
+  }
+
+  func testProjectedEncoderBindsExactlyOneDonorAndItsTokenizer() throws {
+    let selection = H3PlatoKeySelection(donorDirectory: URL(fileURLWithPath: "/models/donor"),
+      keyURL: URL(fileURLWithPath: "/models/key"), sinkURL: URL(fileURLWithPath: "/models/sink"))
+    var root = try XCTUnwrap(JSONSerialization.jsonObject(with: recipe()) as? [String: Any])
+    func compile(_ value: [String: Any]) throws -> H3T2VARequest {
+      try H3StudioRecipe.compile(data: JSONSerialization.data(withJSONObject: value))
+    }
+    XCTAssertNil(try compile(root).platoTextEncoder)
+    root["plato_text_encoder"] = selection.recipe
+    XCTAssertThrowsError(try compile(root))
+    var components = try XCTUnwrap(root["components"] as? [String: Any])
+    components.removeValue(forKey: "text_encoder")
+    root["components"] = components
+    XCTAssertThrowsError(try compile(root))
+    components["tokenizer"] = "/models/donor/tokenizer.json"
+    root["components"] = components
+    XCTAssertEqual(try compile(root).platoTextEncoder?.recipe, selection.recipe)
+    for invalid in [["key_sha256": "unknown"], ["format": "future"], ["other": ""], ["sink_path": "relative"]] {
+      var forged = root
+      forged["plato_text_encoder"] = selection.recipe.merging(invalid) { _, new in new }
+      XCTAssertThrowsError(try compile(forged))
+    }
+    for wrapper in ["still_image", "fasth3", "vdn", "continuation", "joint_refinement", "two_stage"] {
+      var wrapped = root
+      wrapped[wrapper] = [String: String]()
+      XCTAssertThrowsError(try compile(wrapped))
+    }
+    root.removeValue(forKey: "plato_text_encoder")
+    XCTAssertThrowsError(try compile(root))
   }
 
   func testExactNativePolicyRejectsApproximationAndRetainedPageControls() throws {

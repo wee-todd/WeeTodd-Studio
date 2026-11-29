@@ -121,7 +121,7 @@ import UniformTypeIdentifiers
       expectedEngine: .h3, expectedOutputDirectory: arguments[10])
     let recipeData = try readRequest(envelope.recipePath)
     try envelope.validateRecipe(recipeData)
-    guard var recipe = try JSONSerialization.jsonObject(with: recipeData) as? [String: Any] else {
+    guard var recipe = try JSONSerialization.jsonObject(with: recipeData) as? [String: Any], recipe["plato_text_encoder"] == nil else {
       throw invalid("Explicit Python-context import requires a native H3 recipe.")
     }
     let task = (recipe["components"] as? [String: Any])?["task"] as? String
@@ -250,7 +250,14 @@ import UniformTypeIdentifiers
       expectedOutputDirectory: arguments[4])
     let recipeData = try readRequest(envelope.recipePath)
     try envelope.validateRecipe(recipeData)
-    if let root=try JSONSerialization.jsonObject(with:recipeData) as? [String:Any],root["task"] as? String == "h3_regenerate" {
+    guard let untouchedRecipe = try JSONSerialization.jsonObject(with: recipeData) as? [String: Any] else {
+      throw invalid("Invalid H3 recipe.")
+    }
+    // Admit the original projected recipe before any specialized worker can rewrite its task.
+    if untouchedRecipe["plato_text_encoder"] != nil {
+      _ = try H3StudioRecipe.compile(data: recipeData)
+    }
+    if untouchedRecipe["task"] as? String == "h3_regenerate" {
       let result=try H3RegenerateWorker.execute(envelope:envelope,recipeData:recipeData,render:arguments[0] == "render",emitProgress:{try? emit($0)})
       try emit(["status":"success","result":result]);return
     }
@@ -265,7 +272,6 @@ import UniformTypeIdentifiers
     // Diagnostic environment may agree with a recipe, never replace it.
     _ = try H3SolDiagnostic.validateSavedRecipe(data: recipeData,
       environment: ProcessInfo.processInfo.environment)
-    guard let untouchedRecipe = try JSONSerialization.jsonObject(with:recipeData) as? [String:Any] else { throw invalid("Invalid H3 recipe.") }
     _ = try H3TransformerWeightCachePolicy.admitRecipe(untouchedRecipe)
     let twoStageRecipe = try H3TwoStageRecipe.prepare(data: recipeData)
     let executionRecipeData = omniRecipe?.ordinaryRecipe ?? twoStageRecipe?.ordinaryRecipe ?? recipeData
@@ -675,6 +681,13 @@ import UniformTypeIdentifiers
     var videoDecodeDiagnostics = H3VideoDecodeMemoryMode.diagnostics(for: videoDecodeMemoryMode)
     videoDecodeDiagnostics.merge(H3VideoDecodePrecision.executionDiagnostics(
       requested: requestedVideoPrecision, applied: nil)) { _, value in value }
+    var textEncoder: [String: Any] = ["model": "Qwen3-VL-32B", "mode": "native"]
+    if textRequest?.platoTextEncoder != nil {
+      textEncoder = ["model": "Qwen3.5-4B", "mode": "projected", "target": "H3 Qwen3-VL-32B",
+        "donorPrecision": "MLX affine 4-bit", "format": H3PlatoKeySelection.format,
+        "donorWeightsSHA256": H3PlatoKeySelection.donorWeightsSHA256,
+        "keySHA256": H3PlatoKeySelection.keySHA256, "sinkSHA256": H3PlatoKeySelection.sinkSHA256]
+    }
     let preflightSeconds = Date().timeIntervalSince(started)
     if arguments[0] == "preflight" {
       try emit(["status": "success", "result": [
@@ -685,7 +698,7 @@ import UniformTypeIdentifiers
         "packedRows": admission.packedRows,
         "evaluations": admission.evaluations,
         "referenceImages": sourceImages, "fasth3_omni": omniRecipe?.selection.metadata as Any? ?? NSNull(), "twoStage": automaticMetadata as Any? ?? NSNull(),
-        "productionQualified": false, "videoDecode": videoDecodeDiagnostics]])
+        "productionQualified": false, "videoDecode": videoDecodeDiagnostics, "textEncoder": textEncoder]])
       return
     }
 
@@ -762,6 +775,7 @@ import UniformTypeIdentifiers
     var revision = 0
     var lastFraction = 0.0
     var stageTimings: [String: [String: Any]] = [:]
+    var encodingStarted: DispatchTime?
     var phaseStarted = Date()
     func recordStage(_ name: String) {
       let now = Date()
@@ -769,6 +783,7 @@ import UniformTypeIdentifiers
       stageTimings[name] = ["seconds": now.timeIntervalSince(phaseStarted),
         "activeMLXBytes": Memory.activeMemory,
         "peakMLXBytes": Memory.peakMemory,
+        "peakProcessFootprintBytes": usage?.peakPhysicalBytes ?? 0,
         "currentProcessFootprintBytes": usage?.currentPhysicalBytes ?? 0]
       phaseStarted = now
     }
@@ -826,6 +841,13 @@ import UniformTypeIdentifiers
         channels: 2, to: staging.appendingPathComponent("audio.wav"))
     }
     let onProgress: (String, Int, Int) -> Void = { stage, completed, total in
+      if stage == "text_encoding_started" {
+        encodingStarted = .now()
+        return
+      }
+      if stage == "text_weights_released", let start = encodingStarted {
+        textEncoder["encodingSeconds"] = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+      }
       if H3WorkerStageBoundary.tracks(task: reportedTask) {
         if let boundary = H3WorkerStageBoundary.name(stage: stage,
           completed: completed, total: total) {
@@ -980,6 +1002,7 @@ import UniformTypeIdentifiers
       "preflightSeconds": preflightSeconds,
       "seconds": Date().timeIntervalSince(started)]
     var completeMetadata = metadata
+    completeMetadata["textEncoder"] = textEncoder
     if let omniRecipe { completeMetadata["fasth3_omni"] = omniRecipe.selection.metadata }
     if traceFastPreparation {
       completeMetadata["transformerPreparationDiagnostics"] = [

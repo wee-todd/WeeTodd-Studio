@@ -1,4 +1,5 @@
 import Foundation
+import InferenceContracts
 import TensorIO
 
 enum PlatoKeyCollection: Sendable {
@@ -43,6 +44,7 @@ public struct PlatoKeyInspection: Encodable, Identifiable, Sendable {
   public let source: URL
   public let fileBytes: Int64
   public var id: String { sha256 }
+  public var supportsH3TextGeneration: Bool { sha256 == H3PlatoKeySelection.keySHA256 }
 
   public static func inspect(_ url: URL) throws -> Self {
     try inspect(url, releases: releases)

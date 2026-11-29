@@ -97,6 +97,7 @@ def render_h3(recipe, target):
     media_report = inspect_media(recipe, contract)
     from profile_fasth3_server import install_profiling
 
+    from minimax_h3_mlx.native_backend import preflight_native_recipe
     from wee_todd_nodes.conditioning import TEXT_ENCODER_RUNTIME, H3TextEncoderSpec
     from wee_todd_nodes.decoding import (
         AUDIO_VAE_RUNTIME,
@@ -115,6 +116,7 @@ def render_h3(recipe, target):
     from wee_todd_nodes.runtime import RUNTIME, H3GenerationConfig
     from wee_todd_nodes.sampling import TRANSFORMER_RUNTIME, H3TransformerSpec
 
+    preflight_native_recipe(recipe)
     fields = dict(recipe["components"])
     preview = fields.pop("preview_override", None)
     fun_controlnet_path = fields.pop("fun_controlnet", None)
@@ -123,8 +125,6 @@ def render_h3(recipe, target):
     )
     config = H3GenerationConfig.from_recipe_fields(recipe["config"])
     config.validate()
-    from minimax_h3_mlx.native_backend import preflight_native_recipe
-    preflight_native_recipe(recipe)
     continuation_plan = None
     continuation_report = None
     if "continuation" in recipe:

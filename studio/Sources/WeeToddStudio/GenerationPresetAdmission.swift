@@ -16,6 +16,7 @@ import StudioCore
     let settings = runtime, project = proposed.generationInputProject
     for application in applications {
       let clip = application.clip
+      if clip.engine == .h3 { _ = try clipLibraryRuntime(for: clip) }
       guard clip.engine == .h3 && settings.usesNativeH3 || clip.engine == .ltx25 && settings.usesNativeLTX25,
         !clip.usesNativeMovieUpscaler else { continue }
       if clip.profileID != "auto" {
