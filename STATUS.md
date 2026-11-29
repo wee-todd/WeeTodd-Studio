@@ -27,6 +27,21 @@ Full-render wall time includes in-worker preflight, conditioning, sampling, deco
 
 Five additional alternating pairs timed the same signed worker through encoder release on the poster's 236 positive and 23 negative tokens. Both token sequences matched across encoders. With warmed files, median conditioning was **1.291 s for 2B** (1.282–1.377 s) and **3.803 s for native 9B** (3.726–3.848 s). Including launch and preflight, the medians were **3.891 s** and **4.694 s**. The median paired saving through encoder release was 0.783 s, and the 2B worker reached release first in all five pairs. These observations stopped at encoder release. The full-render measurements above ran through PNG output.
 
+### MOSS Fast 4 with native 9B and projected 2B
+
+Studio’s four-step SFT adapter and the 2B MOSS key ran together in the signed release worker. Across 24 fresh-process renders on the same M3 Ultra, Fast 4 with 2B took a median **22.96 s** for the serum poster and **10.80 s** for the ceramic cup. Fast 4 with native 9B took **24.06 s** and **11.86 s**. Changing the sampling recipe accounted for most of the time saved. Choosing 2B also saved about 6.15 GiB of peak process RSS within Fast 4.
+
+| Scene | Standard 9B | Standard 2B | Fast 4 with 9B | Fast 4 with 2B |
+| --- | ---: | ---: | ---: | ---: |
+| Poster, wall time (s) | 129.33 | 128.81 | 24.06 | 22.96 |
+| Poster, peak RSS (GiB) | 17.19 | 9.94 | 18.31 | 12.16 |
+| Cup, wall time (s) | 62.52 | 62.04 | 11.86 | 10.80 |
+| Cup, peak RSS (GiB) | 17.19 | 9.93 | 18.31 | 12.16 |
+
+Both encoders rendered the exact poster headline on all three seeds. Native 9B placed the exact footer in the lower region on **3/3** seeds under each recipe. Fast 2B did so on **1/3**. It rendered “VITAMIN CD” at seed 42 and “VITAMIN CC” at seed 8675309. Standard 2B spelled the footer correctly on all three seeds and placed it in the lower region on **2/3**. Its seed-1234 footer appeared just beneath the headline. Both Fast encoders added extra bottle lettering on seed 1234. All six Fast cup renders depicted one handled ceramic cup on a wooden table in daylight.
+
+Each encoder pair used identical prompts, seeds (42, 1234 and 8675309), dimensions, dense SFT transformer, VAE and 16 GiB weight-cache budget. Standard used the two previously described scene recipes. Fast 4 used the pinned v2 adapter at strength 1, four Euler steps, the release schedule, shift 5 and CFG 1. The negative prompt is inactive at CFG 1. Files were warmed before the first run. Table entries are medians of three observations per cell. Wall time includes the worker’s own preflight through PNG output. RSS is the process high-water mark at exit. All four Standard seed-42 PNGs matched the prior controls byte for byte. [Fast preset setup](studio/README.md#native-moss-image-and-layout-canvas)
+
 ## Qwen3.5-0.8B on the H3 dialogue test
 
 Qwen3.5-0.8B is the smallest donor in the publisher’s Qwen3.5 H3 key collection. Studio can use its 4-bit MLX checkpoint for independent H3 text-to-video clips with generated audio. The ridge key projects a single 1,024-wide state. The trained keys project six states from the 24-block donor into H3’s 5,120-wide text space. All 196 text tensors match byte for byte between the trained files. The larger file contains 103 additional vision tensors. [Published H3 keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/tree/973b0fb2c7a758f31c8874982070e94ad2fa1226/qwen3.5) · [Pinned 0.8B donor](https://huggingface.co/mlx-community/Qwen3.5-0.8B-MLX-4bit/tree/5d894f8cc4ef3e6c88537bf3746ed262f549da6a)
