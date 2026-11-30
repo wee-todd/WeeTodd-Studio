@@ -603,6 +603,8 @@ extension Encodable {
   var ltx25ConfigLibraryError: String?
   @Published var generationDescriptions: [UUID: [String: Any]] = [:]
   @Published var projectURL: URL?
+  @Published var showProjectMedia = false
+  let projectMedia: ProjectMediaSession
   @Published var showPrompt = false
   @Published var rippleClipID: UUID?
   @Published var rippleInspection: [String: Any]?
@@ -760,6 +762,7 @@ extension Encodable {
   init(dataDirectory: URL = StudioStore.supportDirectory, restoreSession: Bool = true,
        invocation: Bridge.Invocation? = nil) {
     self.dataDirectory = dataDirectory
+    projectMedia = ProjectMediaSession(directory: dataDirectory)
     bridge = Bridge(invocation: invocation)
     descriptionBridge = Bridge(invocation: invocation)
     digestObservation = attachmentDigests.objectWillChange.sink { [weak self] _ in
@@ -806,7 +809,11 @@ extension Encodable {
     let args = CommandLine.arguments
     if let i = args.firstIndex(of: "--project"), args.count > i + 1 {
       load(URL(fileURLWithPath: args[i + 1]))
-    } else { restoreAutosavedProject() }
+      showProjectMedia = projectURL != nil
+    } else {
+      restoreAutosavedProject()
+      showProjectMedia = projectURL != nil || (!dirty && project.clips.isEmpty)
+    }
     restoreImageWorkspaces()
     Task {
       await reloadProfiles()
@@ -826,6 +833,17 @@ extension Encodable {
     guard let recovered = try? ProjectStorage.read(dataDirectory.appendingPathComponent("Autosave.weetodd")) else { return }
     project = recovered
     selectedClipID = recovered.clips.first?.id
+    // A copied document can share its UUID. Restore its file association only when
+    // the last registered file still exists and contains exactly this snapshot.
+    if let entry = projectMedia.catalog.projects.first(where: { $0.id == projectMedia.catalog.lastOpenedID }),
+       entry.projectID == recovered.id, entry.isAvailable,
+       (try? ProjectStorage.read(entry.url)) == recovered {
+      projectURL = entry.url
+      projectMedia.restored(entry)
+      dirty = false
+      notice = "Reopened " + entry.name
+      return
+    }
     dirty = true
     notice = "Recovered your autosaved project. Save it to choose a project file."
   }
@@ -988,19 +1006,63 @@ extension Encodable {
       guard panel.runModal() == .OK else { return }
       target = panel.url
     }
-    guard let target else { return }
+    guard var target else { return }
     do {
-      try ProjectStorage.write(project, to: target)
+      var confirmedEntryID: UUID?
+      var savedDocument = project
+      if !asNew, let originalURL = projectURL, let id = projectMedia.entryID {
+        guard let entry = projectMedia.catalog.projects.first(where: { $0.id == id }) else {
+          throw StudioError.invalid("The original project is unavailable. Use Save Project As… to choose a destination.")
+        }
+        let current = entry.url
+        guard projectMedia.catalog.match(at: current, projectID: project.id)?.id == id,
+              var stored = try? JSONDecoder().decode(StudioProject.self, from: Data(contentsOf: current)),
+              stored.id == project.id else {
+          throw StudioError.invalid("The original project is missing or was replaced. Use Save Project As… to choose a destination.")
+        }
+        let oldDirectory = originalURL.deletingLastPathComponent().standardizedFileURL
+        let newDirectory = current.deletingLastPathComponent().standardizedFileURL
+        if oldDirectory != newDirectory {
+          // ProjectStorage expands relative links on open. Only those original relative
+          // links follow the document to its new folder; absolute or edited paths stay as chosen.
+          var relocated: [String: String] = [:]
+          ProjectStorage.mapPaths(&stored) { value in
+            if !value.isEmpty && !value.hasPrefix("/") {
+              let old = oldDirectory.appendingPathComponent(value).standardizedFileURL.path
+              relocated[old] = newDirectory.appendingPathComponent(value).standardizedFileURL.path
+            }
+            return value
+          }
+          ProjectStorage.mapPaths(&savedDocument) { relocated[$0] ?? $0 }
+        }
+        target = current
+        confirmedEntryID = id
+      }
+      try ProjectStorage.write(savedDocument, to: target)
+      if savedDocument != project { project = savedDocument }
+      projectMedia.saved(project, at: target, previousURL: projectURL, confirmedEntryID: confirmedEntryID)
       projectURL = target
       dirty = false
       notice = "Saved \(target.lastPathComponent)"
+      // Quit can arrive before the debounced autosave. Make the clean document's startup
+      // snapshot current now. Its write can fail independently of the successful user save.
+      let snapshot = dataDirectory.appendingPathComponent("Autosave.weetodd")
+      do {
+        if snapshot.standardizedFileURL != target.standardizedFileURL {
+          try ProjectStorage.write(project, to: snapshot)
+        }
+        autosaveTask?.cancel()
+        autosaveTask = nil
+      } catch {
+        self.error = "Saved \(target.lastPathComponent), but the startup snapshot could not be updated. " + error.localizedDescription
+      }
     } catch { self.error = error.localizedDescription }
   }
   func openProject() {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.json, UTType(filenameExtension: "weetodd") ?? .data]
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    load(url)
+    openForReview(url)
   }
   /// Keep recovery separate for each opened document, including copies sharing a project UUID.
   func preserveRecovery() throws {
@@ -1018,6 +1080,7 @@ extension Encodable {
     // Startup restores this active snapshot, independently of historical recovery files.
     // Write before replacing in-memory state so a failed write leaves the old document active.
     try ProjectStorage.write(value, to: dataDirectory.appendingPathComponent("Autosave.weetodd"))
+    projectMedia.opened(value, at: url)
     autosaveTask?.cancel()
     cancelMotionPromptEditor()
     referenceSheetOpen = false; imageDraft = nil; imagePreviewPath = nil

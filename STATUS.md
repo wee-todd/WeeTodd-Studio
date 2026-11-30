@@ -1,5 +1,9 @@
 # WeeTodd Studio implementation status
 
+## November 30 project media review
+
+Studio opens existing project documents into a local project browser with a searchable media list, approved photo references and source-video playback. Review positions and loop ranges are saved separately for each document and take. [Projects and media](studio/README.md#projects-and-media)
+
 ## November 29 optional RelayVSR delivery for 768p CQ dialogue
 
 The saved H3 finish sheet offers native RelayVSR 2× and 4× after the 768p CQ-only

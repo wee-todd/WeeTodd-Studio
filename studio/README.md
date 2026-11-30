@@ -2292,6 +2292,14 @@ export preserves this recipe so Studio can be closed during generation. One-imag
 with 256 GiB. The headless output was byte-identical and peaked at 21.26GB.
 A 36GB physical-device maximum is not yet established; the header-based estimate omits reference-dependent workspace.
 
+## Projects and media
+
+Use **Projects** in the editor, or **File → Projects & Media** (Option–Command–1), to open the review workspace. **Open Project…** registers an existing `.weetodd` file in place. **New Project…** creates a project at a location you choose. Open recent projects directly from the sidebar. Right-click a project to pin, archive, restore, or locate its file after a move.
+
+Use **Approved photos** to find original references with a current project-planning approval. **Videos** lists project movie assets, clip sources and rendered takes. Select a video to review its original picture and sound. Play, scrub, or step through source frames. Choose a named range from the video when available, or set **In** and **Out** and enable **Loop**. Frame numbers are zero-based on supported tracks. Switching projects or opening the timeline pauses the review player. Returning to the project restores the selected media, its saved position and loop, paused.
+
+The recent list, pins and playback positions are local to this installation. Named source ranges travel with the video asset in the project. **Open Timeline Editor** returns to the existing editing workspace. A file on a disconnected drive stays listed and can be located again.
+
 ## Editing
 
 - Clip inspector at upper left, inherited movie settings below; central viewport and timeline;

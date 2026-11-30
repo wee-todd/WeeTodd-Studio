@@ -445,6 +445,7 @@ can run in the native renderer.
 
 | Work | Current tools |
 | --- | --- |
+| Browse projects and review media | [Projects & Media](studio/README.md#projects-and-media) groups photos and takes by project, shows approved references, and restores the selected source frame and loop. |
 | **Plan and develop a movie** | Guided creative briefs, subject/shot review, local prompt assistance, editable workflow steps and explicit approvals. [Planning guide](studio/README.md#guided-movie-planning) |
 | **Build reusable assets** | Characters, environments, sets, props, clothing and outfits; reference sheets; a versioned Production Library with linked media. [Library guide](studio/README.md#production-library-and-object-relationships) |
 | **Generate images and clips** | Draw Things canvas/mood-board inputs, config import, model-compatible LoRAs; native H3/LTX recipes and task-specific conditioning. [Image workspace](studio/README.md#images-clips-and-loras) |

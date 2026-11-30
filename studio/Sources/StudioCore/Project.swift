@@ -58,6 +58,8 @@ public struct MediaAsset: Codable, Identifiable, Equatable {
   public var generation: ImageGeneration?
   public var musicGeneration: MusicGeneration?
   public var voiceGeneration: VoiceGeneration?
+  /// Optional named intervals in the original movie's presentation time.
+  public var reviewRanges: [NamedVideoReviewRange]?
   public init(
     name: String, kind: AssetKind, path: String = "", scope: AssetScope = .project,
     owner: UUID? = nil
@@ -371,7 +373,12 @@ public struct StudioProject: Codable, Equatable {
   public var generationPresetSelections: [String: PresetSelectionState]?
   public var generationLibraryBindings: [String: GenerationModelRef]?
   public var generationContentProject: Self {
-    var value = self; value.generationPresetSelections = nil; return value
+    var value = self
+    value.generationPresetSelections = nil
+    for index in value.assets.indices where value.assets[index].reviewRanges != nil {
+      value.assets[index].reviewRanges = nil
+    }
+    return value
   }
   public var generationInputProject: Self {
     var value = generationContentProject; value.generationLibraryBindings = nil; return value

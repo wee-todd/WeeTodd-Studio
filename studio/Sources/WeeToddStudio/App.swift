@@ -6,10 +6,14 @@ import SwiftUI
   @StateObject private var store = StudioStore()
   @AppStorage("appearance") private var appearance = "system"
   var body: some Scene {
-    WindowGroup("WeeTodd Studio") {
+    Window("WeeTodd Studio", id: "studio") {
       StudioView().environmentObject(store).frame(minWidth: 1200, minHeight: 760)
         .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
-        .onOpenURL { store.load($0) }
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        .onOpenURL { store.openForReview($0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+          store.projectMedia.capture()
+        }
         .onAppear {
           NSApp.setActivationPolicy(.regular)
           NSApp.activate(ignoringOtherApps: true)
@@ -21,6 +25,8 @@ import SwiftUI
       CommandGroup(replacing: .newItem) {
         Button("New Movie") { store.newProject() }.keyboardShortcut("n")
         Button("Open Project…") { store.openProject() }.keyboardShortcut("o")
+        Button("Projects & Media") { store.enterProjectMedia() }
+          .keyboardShortcut("1", modifiers: [.command, .option])
         Button("Show Recovery Files") {
           let folder = store.dataDirectory.appendingPathComponent("Recovery")
           try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -134,17 +140,21 @@ struct StudioView: View {
   var body: some View {
     ZStack {
       VStack(spacing: 0) {
-        topbar
-        Divider().overlay(Theme.line)
-        HSplitView {
-          InspectorColumn().frame(minWidth: 250, idealWidth: 280, maxWidth: 340)
-          VStack(spacing: 0) {
-            PreviewPane().frame(maxHeight: .infinity)
-            TimelineView().frame(
-              height: min(424, CGFloat(222 + store.project.audioTracks.count * 38)))
-            statusbar
-          }.frame(minWidth: 570, maxWidth: .infinity)
-          AssetBrowser().frame(minWidth: 245, idealWidth: 290, maxWidth: 370)
+        if store.showProjectMedia {
+          ProjectMediaWorkspace(library: store.projectMedia)
+        } else {
+          topbar
+          Divider().overlay(Theme.line)
+          HSplitView {
+            InspectorColumn().frame(minWidth: 250, idealWidth: 280, maxWidth: 340)
+            VStack(spacing: 0) {
+              PreviewPane().frame(maxHeight: .infinity)
+              TimelineView().frame(
+                height: min(424, CGFloat(222 + store.project.audioTracks.count * 38)))
+              statusbar
+            }.frame(minWidth: 570, maxWidth: .infinity)
+            AssetBrowser().frame(minWidth: 245, idealWidth: 290, maxWidth: 370)
+          }
         }
       }
       .disabled(store.showPrompt || store.showMotionPrompt || store.imageDraft != nil || store.rippleClipID != nil)
@@ -239,6 +249,8 @@ struct StudioView: View {
       Text(
         "\(store.project.settings.width) × \(store.project.settings.height)  ·  \(store.project.settings.fps,specifier:"%.0f") FPS"
       ).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+      Button { store.enterProjectMedia() } label: { Label("Projects", systemImage: "folder") }
+        .help("Browse projects and review media")
       Button { store.showWorkflows = true } label: { Label("Director", systemImage: "sparkles") }
         .help("Plan a movie, review production objects and shot plans").disabled(store.operationBusy)
       Button { store.showShotList = true } label: { Label("Shot List", systemImage: "list.bullet.rectangle") }
