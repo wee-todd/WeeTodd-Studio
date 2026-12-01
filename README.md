@@ -8,6 +8,8 @@ and assemble the results in a native macOS editor. WeeTodd Studio is the primary
 Our **ComfyUI nodes remain maintained** for users who prefer graphs, automation and reusable pipelines.
 The standalone app runs without ComfyUI.
 
+[WeeTodd Image Studio](studio/H3-Image-Studio.md) makes H3 stills in a dedicated local chat with the Qwen3.5-4B Plato vision encoder and a calibrated, streamed Unsloth transformer.
+
 [Get started](#get-started) · [Studio guide](studio/README.md) ·
 [Make a movie with Director](#make-a-movie-with-director) ·
 [Create a music video](#create-a-music-video) ·

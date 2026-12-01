@@ -40,13 +40,14 @@ public enum H3FinalLayer {
     timeEmbeddings: MLXArray, timestepIndices: MLXArray,
     videoIndices: MLXArray, audioIndices: MLXArray,
     maximumRows: Int = 40_000, residualPrecision: ResidualPrecision = .bfloat16,
+    imageSigma: Float? = nil, imageNextSigma: Float? = nil,
     lora: (any H3LoRAApplying)? = nil, loraInput: MLXArray? = nil,
     observe: (String, MLXArray) throws -> Void) throws -> Output {
     guard input.ndim == 3, input.shape[0] == 1,
       [40_000,64_000,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(input.shape[1]), input.shape[2] == 5376,
       input.dtype == residualPrecision.dtype, timeEmbeddings.ndim == 2,
       (1...128).contains(timeEmbeddings.shape[0]),
-      [64, 2688].contains(timeEmbeddings.shape[1]),
+      [8, 64, 2688].contains(timeEmbeddings.shape[1]),
       timeEmbeddings.dtype.isFloatingPoint,
       timestepIndices.shape == [input.shape[1]],
       timestepIndices.dtype == .int32,
@@ -63,7 +64,7 @@ public enum H3FinalLayer {
       throw H3CheckpointError.invalid("H3 final output index exceeds packed rows.")
     }
     try Task.checkCancellation()
-    let layout = try H3CheckpointLayout(url: checkpointURL)
+    let layout = try H3CheckpointLayout(url: checkpointURL, allowNativeImage: true)
     guard timeEmbeddings.shape[1] == (layout.curveRank ?? 2688) else {
       throw H3CheckpointError.invalid("H3 final AdaLN coordinates differ from the checkpoint.")
     }
@@ -83,16 +84,16 @@ public enum H3FinalLayer {
       let value = try file.withTensorBytes(named: name) { bytes in
         dtype == "F32"
           ? MLXArray(bytes, shape, type: Float.self)
-          : MLXArray(bytes, shape, type: UInt16.self).view(dtype: .bfloat16)
+          : MLXArray(bytes, shape, type: UInt16.self).view(dtype: dtype == "F16" ? .float16 : .bfloat16)
       }
       eval(value)
       return value
     }
     let modWeight = try read("adaln_proj.linear.weight",
       shape: [10752, layout.curveRank ?? 2688],
-      dtype: layout.curveRank == nil ? "BF16" : "F32")
+      dtype: layout.isNativeImage ? "F16" : (layout.curveRank == nil ? "BF16" : "F32")).asType(layout.curveRank == nil ? .bfloat16 : .float32)
     let modBias = try read("adaln_proj.linear.bias",
-      shape: [10752], dtype: layout.curveRank == nil ? "BF16" : "F32")
+      shape: [10752], dtype: layout.isNativeImage ? "BF16" : (layout.curveRank == nil ? "BF16" : "F32")).asType(layout.curveRank == nil ? .bfloat16 : .float32)
     let activated = layout.curveRank == nil
       ? silu(timeEmbeddings.asType(.float32)).asType(.bfloat16)
       : timeEmbeddings.asType(.float32)
@@ -117,6 +118,22 @@ public enum H3FinalLayer {
       let projected = addMM(bias, normalized.asType(.float32), weight.T)
       eval(projected)
       return projected
+    }
+    if layout.isNativeImage {
+      guard let imageSigma, let imageNextSigma, audios.isEmpty else {
+        throw H3CheckpointError.invalid("Image PDD heads require the active sigma interval and zero audio rows.")
+      }
+      let bank = try read("video_out.weight", shape: [576,5376], dtype: "F32").reshaped([6,96,5376])
+      let biases = try read("video_out.bias", shape: [576], dtype: "F32").reshaped([6,96])
+      let head = try H3ImagePDDHead.combine(weight: bank, bias: biases,
+        sigmas: H3ImageLCMSampler.pddSigmas, sigma: imageSigma, nextSigma: imageNextSigma)
+      let selected = take(normalized,videoIndices,axis:1).asType(.float32)
+      let video = addMM(head.bias, selected, head.weight.T)
+      let audio = MLXArray.zeros([1,0,32], dtype: .float32)
+      eval(video)
+      try file.checkUnchanged(at: tensorURL)
+      try Task.checkCancellation()
+      return Output(video:video,audio:audio)
     }
     let video = try outputHead("video_out", rows: 96)
     let audio = try outputHead("audio_out", rows: 32)

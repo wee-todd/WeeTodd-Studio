@@ -20,7 +20,7 @@ public struct H3PackedSequence {
     let targetVideoRows = total - layout.videoStart
     let videoRows = layout.conditionVideoRows + targetVideoRows
     guard (1...layout.maximumPackedRows).contains(total),
-      textRows > 0, audioRows > 0, targetVideoRows > 0,
+      textRows > 0, audioRows >= 0, targetVideoRows > 0,
       text.shape == [1, textRows, 5376],
       video.shape == [1, videoRows, 5376],
       audio.shape == [1, audioRows, 5376],

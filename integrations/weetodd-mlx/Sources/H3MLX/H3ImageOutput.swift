@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 
 public enum H3ImageOutput {
   public static func png(rgb: Data, width: Int, height: Int) throws -> Data {
-    guard (1...4096).contains(width), (1...4096).contains(height),
+    guard (1...8192).contains(width), (1...8192).contains(height),
+      width * height <= 20_000_000,
       rgb.count == width * height * 3,
       let provider = CGDataProvider(data: rgb as CFData),
       let image = CGImage(width: width, height: height, bitsPerComponent: 8,
@@ -35,15 +36,20 @@ public enum H3ImageOutput {
       throw H3CheckpointError.invalid("H3 still latent rows do not match the admitted image grid.")
     }
     defer { Stream.gpu.synchronize(); Memory.clearCache() }
-    let layout = try H3VideoVAELayout(url: decoder)
-    try mode.validateDecoder(imageOnly: layout.imageOnly)
+    let layout = mode == .nativeImage ? nil : try H3VideoVAELayout(url: decoder)
+    if let layout { try mode.validateDecoder(imageOnly: layout.imageOnly) }
     let latent = try H3LatentCodec.videoDecoderInput(
       rows: MLXArray(videoRows, [1,geometry.videoRows,96]),
       latentFrames: geometry.videoLatentFrames, latentHeight: geometry.height / 16,
-      latentWidth: geometry.width / 16, mean: layout.latentsMean,
-      standardDeviation: layout.latentsStandardDeviation)
-    let image = try H3VideoVAEDecoder.decodeStill(checkpointURL: decoder,
-      latent: latent, mode: mode, selection: selection, memoryMode: memoryMode, precision: precision)
+      latentWidth: geometry.width / 16, mean: layout?.latentsMean ?? Array(repeating: 0, count: 24),
+      standardDeviation: layout?.latentsStandardDeviation ?? Array(repeating: 1, count: 24))
+    let image: MLXArray
+    if mode == .nativeImage {
+      image = try H3NativeImageVAE.decode(latent:latent,checkpoint:decoder)
+    } else {
+      image = try H3VideoVAEDecoder.decodeStill(checkpointURL: decoder,
+        latent: latent, mode: mode, selection: selection, memoryMode: memoryMode, precision: precision)
+    }
     let bytes = try H3LatentCodec.videoPixelsRGB8(image).asArray(UInt8.self)
     return try png(rgb: Data(bytes), width: geometry.width, height: geometry.height)
   }

@@ -66,7 +66,7 @@ final class H3PreparedBlock {
       throw H3CheckpointError.invalid("Prepared H3 decode row window is unsupported.")
     }
     try Task.checkCancellation()
-    let admittedLayout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let admittedLayout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: true)
     let admittedURL = try H3CheckpointSource.fileURL(checkpointURL, block: index, omni: omni)
     let admittedFile = try SafeTensorFile(url: admittedURL)
     self.omni = omni
@@ -164,10 +164,10 @@ final class H3PreparedBlock {
           // Preview pages are head-major. Omni keeps source Q,K,V rows and
           // reorders only the small projected activation in project().
           projection = .affineQ8(weight)
-        } else if layout.curveRank != nil {
+        } else if layout.curveRank != nil && file.tensors[name]?.dtype == "BF16" {
           guard let descriptor = file.tensors[name], descriptor.dtype == "BF16",
             descriptor.shape == [UInt64(rows), UInt64(columns)] else {
-            throw H3CheckpointError.invalid("Missing H3 FL2VA block projection: \(name)")
+            throw H3CheckpointError.invalid("Missing H3 BF16 block projection: \(name)")
           }
           var weight: MLXArray
           if usesGroupedBF16Loading, let nativePage {
@@ -179,7 +179,7 @@ final class H3PreparedBlock {
           }
           if suffix == "attn.qkv_proj" {
             weight = H3QKVRowOrder.forHeadMajorAttention(weight,
-              heads: 56, headWidth: 128, groupedSource: false)
+              heads: 56, headWidth: 128, groupedSource: layout.hasGroupedQKV)
           }
           if !usesGroupedBF16Loading { eval(weight) }
           projection = .denseBF16(weight)

@@ -9,6 +9,8 @@ engines and remain available separately. Studio does not need ComfyUI.
 This guide covers the application. Start with the [project overview](../README.md) for product
 direction and backend choices. This is a source-build preview, not a notarized consumer release.
 
+For the standalone H3 still-image assistant, see the [WeeTodd Image Studio installation and model guide](H3-Image-Studio.md).
+
 ## Current Swift controls and qualification
 
 H3 and LTX 2.5 select Swift when no backend preference is saved. An explicit legacy selection

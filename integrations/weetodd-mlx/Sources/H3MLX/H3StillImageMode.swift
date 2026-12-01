@@ -10,13 +10,14 @@ public enum H3ImageFrameSelection: String, Codable, Sendable, CaseIterable {
 public enum H3StillImageMode: String, Codable, Sendable, CaseIterable {
   case qualityFiveFrames = "quality_five_frames"
   case singleLatent = "single_latent"
+  case nativeImage = "h3_image"
 
   public var frames: Int { self == .qualityFiveFrames ? 5 : 1 }
   public var latentFrames: Int { self == .qualityFiveFrames ? 2 : 1 }
-  public var audioLatentFrames: Int { self == .qualityFiveFrames ? 8 : 2 }
+  public var audioLatentFrames: Int { self == .nativeImage ? 0 : (self == .qualityFiveFrames ? 8 : 2) }
 
   public func validateDecoder(imageOnly: Bool) throws {
-    guard imageOnly == (self == .singleLatent) else {
+    guard self != .nativeImage, imageOnly == (self == .singleLatent) else {
       throw H3CheckpointError.invalid("Use the original VAE for quality stills and an image-only VAE for single-latent stills.")
     }
   }

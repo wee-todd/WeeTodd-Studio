@@ -5,7 +5,7 @@ import XCTest
 
 final class H3StillImageTests: XCTestCase {
   func testDirect1080StillCanvasIsBoundedIndependentlyOfVideo() throws {
-    for mode in H3StillImageMode.allCases {
+    for mode in [H3StillImageMode.qualityFiveFrames, .singleLatent] {
       let landscape = try H3Geometry(width: 1920, height: 1088, stillImageMode: mode)
       let portrait = try H3Geometry(width: 1088, height: 1920, stillImageMode: mode)
       XCTAssertEqual(landscape.videoRows, mode.latentFrames * 2040)

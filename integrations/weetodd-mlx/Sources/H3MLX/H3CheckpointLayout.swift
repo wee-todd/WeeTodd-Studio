@@ -17,13 +17,26 @@ public enum H3FastVariant: String, Sendable, Codable {
   case vsaV1 = "vsa-v1"
 }
 
+enum H3AdaLNCurve: Sendable {
+  case fl2va, nativeImage
+
+  var rank: Int { switch self { case .fl2va: 64; case .nativeImage: 8 } }
+  var grid: Int { switch self { case .fl2va: 1001; case .nativeImage: 1025 } }
+  var tableInfo: H3TensorInfo { .init(dtype: "F32", shape: [UInt64(grid), UInt64(rank)]) }
+}
+
 public struct H3CheckpointLayout: Sendable {
   public let omniVariant: H3OmniVariant?
   public let fastVariant: H3FastVariant?
   public let prefix: String
   public let blockCount: Int
   public let quantizedProjections: Int
-  public let curveRank: Int?
+  let curve: H3AdaLNCurve?
+  public var curveRank: Int? { curve?.rank }
+  public var isNativeImage: Bool { curve == .nativeImage }
+  // The native image and direct Comfy exports group all query, key and
+  // value heads. The FL2VA curve and FastH3 layouts store rows per head.
+  var hasGroupedQKV: Bool { fastVariant == nil && curve != .fl2va }
   private let quantizedBases: [String]
 
   private struct FileIdentity: Equatable {
@@ -76,22 +89,36 @@ public struct H3CheckpointLayout: Sendable {
     return FileIdentity(status)
   }
 
-  public init(tensors: [String: H3TensorInfo]) throws {
-    try self.init(tensors: tensors, pagedAffine: false, computedRotary: false)
+  public init(tensors: [String: H3TensorInfo], allowNativeImage: Bool = false) throws {
+    try self.init(tensors: tensors, pagedAffine: false, computedRotary: false,
+      allowNativeImage: allowNativeImage)
   }
 
   init(tensors: [String: H3TensorInfo], pagedAffine: Bool, computedRotary: Bool,
-    fastVariant: H3FastVariant? = nil) throws {
+    fastVariant: H3FastVariant? = nil, allowNativeImage: Bool = false) throws {
     let candidates = ["model.diffusion_model.", "diffusion_model.", ""]
       .filter { tensors[$0 + "video_patch_proj.weight"] != nil }
     guard candidates.count == 1 else {
       throw H3CheckpointError.invalid("Expected one MiniMax H3 transformer namespace.")
     }
     let root = candidates[0]
-    let curved = root.isEmpty && tensors["adaln_t_table"] ==
-      H3TensorInfo(dtype: "F32", shape: [1001, 64])
+    let curve: H3AdaLNCurve?
+    let table = root.isEmpty ? tensors["adaln_t_table"] : nil
+    switch table {
+    case H3AdaLNCurve.fl2va.tableInfo: curve = .fl2va
+    case H3AdaLNCurve.nativeImage.tableInfo:
+      try Self.requireNativeImageAdmission(allowNativeImage)
+      guard !pagedAffine, !computedRotary, fastVariant == nil,
+        !tensors.keys.contains(where: { $0.contains("audio_patch_proj") || $0.contains("audio_out") }) else {
+        throw H3CheckpointError.invalid("MiniMax-H3-Image requires an audio-free image checkpoint.")
+      }
+      curve = .nativeImage
+    default: curve = nil
+    }
+    let curved = curve != nil
+    let curveWidth = UInt64(curve?.rank ?? 2688)
     guard !root.isEmpty || curved || (fastVariant != nil && pagedAffine && computedRotary) else {
-      throw H3CheckpointError.invalid("Rootless H3 requires the released FL2VA AdaLN curve.")
+      throw H3CheckpointError.invalid("Rootless H3 requires a supported AdaLN curve.")
     }
     func require(_ suffix: String, _ shape: [UInt64], _ dtypes: Set<String> = ["BF16", "F16"]) throws {
       guard let tensor = tensors[root + suffix], tensor.shape == shape,
@@ -102,19 +129,24 @@ public struct H3CheckpointLayout: Sendable {
     let ioBiasTypes: Set<String> = fastVariant == nil ? ["F32"] : ["BF16"]
     try require("video_patch_proj.weight", [5376, 96], curved ? ["F32"] : ["BF16", "F16"])
     try require("video_patch_proj.bias", [5376], ioBiasTypes)
-    try require("audio_patch_proj.weight", [5376, 32], curved ? ["F32"] : ["BF16", "F16"])
-    try require("audio_patch_proj.bias", [5376], ioBiasTypes)
+    if curve != .nativeImage {
+      try require("audio_patch_proj.weight", [5376, 32], curved ? ["F32"] : ["BF16", "F16"])
+      try require("audio_patch_proj.bias", [5376], ioBiasTypes)
+    }
     try require("condition_proj.weight", [5376, 5120])
     try require("condition_proj.bias", [5376])
-    try require("final_layer.video_out.weight", [96, 5376], curved ? ["F32"] : ["BF16", "F16"])
-    try require("final_layer.video_out.bias", [96], ioBiasTypes)
-    try require("final_layer.audio_out.weight", [32, 5376], curved ? ["F32"] : ["BF16", "F16"])
-    try require("final_layer.audio_out.bias", [32], ioBiasTypes)
+    let videoOutputRows: UInt64 = curve == .nativeImage ? 576 : 96
+    try require("final_layer.video_out.weight", [videoOutputRows, 5376], curved ? ["F32"] : ["BF16", "F16"])
+    try require("final_layer.video_out.bias", [videoOutputRows], ioBiasTypes)
+    if curve != .nativeImage {
+      try require("final_layer.audio_out.weight", [32, 5376], curved ? ["F32"] : ["BF16", "F16"])
+      try require("final_layer.audio_out.bias", [32], ioBiasTypes)
+    }
     try require("final_layer.norm.weight", [5376])
-    try require("final_layer.adaln_proj.linear.weight", [10752, curved ? 64 : 2688],
-      curved ? ["F32"] : ["BF16", "F16"])
+    try require("final_layer.adaln_proj.linear.weight", [10752, curveWidth],
+      curve == .nativeImage ? ["F16"] : (curved ? ["F32"] : ["BF16", "F16"]))
     try require("final_layer.adaln_proj.linear.bias", [10752],
-      curved ? ["F32"] : ["BF16", "F16"])
+      curve == .nativeImage ? ["BF16"] : (curved ? ["F32"] : ["BF16", "F16"]))
     if !curved {
       try require("time_embedder.proj_in.weight", [5376, 256])
       try require("time_embedder.proj_in.bias", [5376], ioBiasTypes)
@@ -150,7 +182,7 @@ public struct H3CheckpointLayout: Sendable {
     let projections: [(String, [UInt64])] = [
       ("attn.qkv_proj", [21504, 5376]), ("attn.out_proj", [5376, 7168]),
       ("mlp.fc1", [28672, 5376]), ("mlp.fc2", [5376, 14336]),
-      ("adaln_proj.linear", [96768, curved ? 64 : 2688]),
+      ("adaln_proj.linear", [96768, curveWidth]),
     ]
     var quantized: [String] = []
     for index in 0..<50 {
@@ -162,7 +194,7 @@ public struct H3CheckpointLayout: Sendable {
         try require(block + name, [5376])
       }
       try require(block + "adaln_proj.linear.bias", [96768],
-        curved ? ["F32"] : ["BF16", "F16"])
+        curve == .nativeImage ? ["BF16"] : (curved ? ["F32"] : ["BF16", "F16"]))
       if fastVariant == .vsaV1 {
         try require(block + "attn.gate_compress.weight", [7168, 5376], ["BF16"])
       } else if tensors[root + block + "attn.gate_compress.weight"] != nil {
@@ -174,6 +206,7 @@ public struct H3CheckpointLayout: Sendable {
           throw H3CheckpointError.invalid("Missing or incompatible H3 projection: \(base)")
         }
         switch weight.dtype {
+        case "F16" where curve == .nativeImage && name == "adaln_proj.linear": break
         case "BF16" where !curved: break
         case "F16" where !curved: break
         case "BF16" where curved && name != "adaln_proj.linear": break
@@ -183,7 +216,7 @@ public struct H3CheckpointLayout: Sendable {
             tensors[base + ".biases"] == H3TensorInfo(dtype: "BF16", shape: [shape[0], shape[1] / 64]) else {
             throw H3CheckpointError.invalid("Incomplete paged affine H3 metadata: \(base)")
           }
-        case "I8":
+        case "I8" where curve != .nativeImage:
           guard tensors[base + ".weight_scale"] == H3TensorInfo(dtype: "F32", shape: [shape[0], 1]),
             let marker = tensors[base + ".comfy_quant"], marker.dtype == "U8",
             marker.shape.count == 1, let count = marker.shape.first, (1...4096).contains(count) else {
@@ -198,7 +231,7 @@ public struct H3CheckpointLayout: Sendable {
     self.omniVariant = nil
     self.fastVariant = fastVariant
     prefix = root
-    curveRank = curved ? 64 : nil
+    self.curve = curve
     blockCount = 50
     quantizedProjections = quantized.count
     quantizedBases = quantized
@@ -211,34 +244,41 @@ public struct H3CheckpointLayout: Sendable {
     prefix = ""
     blockCount = 50
     quantizedProjections = 310
-    curveRank = nil
+    curve = nil
     quantizedBases = []
   }
 
-  public init(url: URL) throws {
+  public init(url: URL, allowNativeImage: Bool = false) throws {
     if H3CheckpointSource.isPaged(url) {
       self = try H3CheckpointSource.inspect(url).layout
       return
     }
     let identity = try Self.fileIdentity(at: url)
     if let cached = Self.validationCache.lookup(identity) {
+      if cached.isNativeImage { try Self.requireNativeImageAdmission(allowNativeImage) }
       self = cached
       return
     }
-    try self.init(validatingURL: url)
+    try self.init(validatingURL: url, allowNativeImage: allowNativeImage)
     guard try Self.fileIdentity(at: url) == identity else {
       throw H3CheckpointError.invalid("H3 checkpoint changed during validation.")
     }
     Self.validationCache.remember(identity, layout: self)
   }
 
-  private init(validatingURL url: URL) throws {
+  private static func requireNativeImageAdmission(_ allowed: Bool) throws {
+    guard allowed else { throw H3CheckpointError.invalid("MiniMax-H3-Image requires the native image workflow.") }
+  }
+
+  private init(validatingURL url: URL, allowNativeImage: Bool) throws {
     let file = try SafeTensorFile(url: url)
     if file.metadata["modified_from"] == "FastVideo/FastVideo-FastH3-Omni-8-Step-V1"
       || file.tensors["blocks.0.attn.to_gate_compress.weight"] != nil {
       throw H3CheckpointError.invalid("FastH3 Omni requires its dedicated verified source and execution contract.")
     }
-    if file.tensors["adaln_t_table"] != nil {
+    let headers = file.tensors.mapValues { H3TensorInfo(dtype: $0.dtype, shape: $0.shape) }
+    try self.init(tensors: headers, allowNativeImage: allowNativeImage)
+    if file.tensors["adaln_t_table"] != nil && !isNativeImage {
       guard file.metadata["partition"]?.uppercased() == "FL2VA",
         file.metadata["adaln_curve_grid"] == "1001",
         file.metadata["adaln_curve_rank"] == "64",
@@ -246,8 +286,16 @@ public struct H3CheckpointLayout: Sendable {
         throw H3CheckpointError.invalid("Unsupported H3 FL2VA AdaLN curve metadata.")
       }
     }
-    let headers = file.tensors.mapValues { H3TensorInfo(dtype: $0.dtype, shape: $0.shape) }
-    try self.init(tensors: headers)
+    if isNativeImage {
+      guard let configText = file.metadata["config"], let data = configText.data(using: .utf8),
+        let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let transformer = config["transformer"] as? [String: Any],
+        transformer["pdd_steps"] as? Int == 6,
+        let grid = transformer["pdd_sigmas"] as? [Double], grid.count == 7,
+        zip(grid, H3ImageLCMSampler.pddSigmas).allSatisfy({ abs($0 - Double($1)) < 1e-6 }) else {
+        throw H3CheckpointError.invalid("MiniMax-H3-Image checkpoint needs the released six-head PDD sigma metadata.")
+      }
+    }
     for base in quantizedBases {
       let name = base + ".comfy_quant"
       let marker: Data = try file.withTensorBytes(named: name,

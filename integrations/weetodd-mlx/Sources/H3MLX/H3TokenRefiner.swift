@@ -13,14 +13,14 @@ public enum H3TokenRefiner {
   }
 
   static func evaluate(checkpointURL: URL, input: MLXArray,
-    lora: (any H3LoRAApplying)?, omni: H3OmniCheckpoint? = nil) throws -> MLXArray {
+    lora: (any H3LoRAApplying)?, omni: H3OmniCheckpoint? = nil, allowNativeImage: Bool = false) throws -> MLXArray {
     var value = input
     for index in 0..<2 {
       value = try evaluateBlock(checkpointURL: checkpointURL,
-        index: index, input: value, lora: lora, omni: omni,
+        index: index, input: value, lora: lora, omni: omni, allowNativeImage: allowNativeImage,
         observe: { _, _ in })
     }
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: allowNativeImage)
     let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, omni: omni)
     let file = try SafeTensorFile(url: tensorURL)
     let name = layout.prefix + "token_refiner.final_norm.weight"
@@ -47,10 +47,11 @@ public enum H3TokenRefiner {
 
   static func evaluateBlock(checkpointURL: URL, index: Int,
     input: MLXArray, lora: (any H3LoRAApplying)? = nil,
-    omni: H3OmniCheckpoint? = nil,
+    omni: H3OmniCheckpoint? = nil, allowNativeImage: Bool = false,
     observe: (String, MLXArray) throws -> Void) throws -> MLXArray {
+    let rowLimit = allowNativeImage ? H3QwenRequest.maximumImageTokenRows : H3QwenRequest.maximumTokenRows
     guard (0..<2).contains(index), input.ndim == 3,
-      input.shape[0] == 1, (1...H3QwenRequest.maximumTokenRows).contains(input.shape[1]),
+      input.shape[0] == 1, (1...rowLimit).contains(input.shape[1]),
       input.shape[2] == 5376, input.dtype == .bfloat16 else {
       throw H3CheckpointError.invalid("Invalid H3 text refiner block or input.")
     }
@@ -58,7 +59,10 @@ public enum H3TokenRefiner {
       throw H3CheckpointError.invalid("Omni token refinement does not support ordinary LoRAs.")
     }
     try Task.checkCancellation()
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: allowNativeImage)
+    guard layout.isNativeImage || input.shape[1] <= H3QwenRequest.maximumTokenRows else {
+      throw H3CheckpointError.invalid("H3 text refiner exceeds its admitted token count.")
+    }
     let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, omni: omni)
     let file = try SafeTensorFile(url: tensorURL)
     let prefix = layout.prefix + "token_refiner.blocks.\(index)."
@@ -115,7 +119,7 @@ public enum H3TokenRefiner {
         var weight = try read(suffix + ".weight", shape: [rows, columns])
         if qkv {
           weight = H3QKVRowOrder.forHeadMajorAttention(weight,
-            heads: 56, headWidth: 128, groupedSource: layout.curveRank == nil)
+            heads: 56, headWidth: 128, groupedSource: layout.hasGroupedQKV)
         }
         base = matmul(activation, weight.T)
       }
@@ -147,7 +151,8 @@ public enum H3TokenRefiner {
     try observe("value", value)
     let attended = MLXFast.scaledDotProductAttention(queries: query,
       keys: key, values: value, scale: 1 / Float(128).squareRoot(),
-      mask: nil).transposed(0, 2, 1, 3).reshaped([1, count, 7168])
+      mask: nil, forceFused: layout.isNativeImage && count > H3QwenRequest.maximumTokenRows)
+      .transposed(0, 2, 1, 3).reshaped([1, count, 7168])
     try observe("attended", attended)
     let attention = try project(attended, "attn.out_proj",
       rows: 5376, columns: 7168)

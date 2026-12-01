@@ -4,7 +4,8 @@
 # exact resolved MLX source; the remainder are supplied by MLX's JIT backend.
 set -euo pipefail
 package_root="$(cd "$(dirname "$0")/.." && pwd)"
-mlx_root="$package_root/.build/checkouts/mlx-swift/Source/Cmlx/mlx"
+mlx_checkout="${2:-$package_root/.build/checkouts/mlx-swift}"
+mlx_root="$mlx_checkout/Source/Cmlx/mlx"
 output_dir="${1:-$package_root/.build/arm64-apple-macosx/release}"
 test -f "$mlx_root/mlx/backend/metal/kernels/rms_norm.metal"
 mkdir -p "$output_dir/mlx-air"

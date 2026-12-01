@@ -1,5 +1,9 @@
 # WeeTodd Studio implementation status
 
+## December 1 standalone H3 Image Studio
+
+The dedicated image assistant uses one installed 4-bit Qwen3.5-4B donor for conversational planning and learned H3 reference encoding. Swift workers stage the calibrated Unsloth transformer and Ostris image VAE. The app includes local projects, reference roles and an optional reviewed action-training export. [Image Studio](studio/H3-Image-Studio.md)
+
 ## November 30 project media review
 
 Studio opens existing project documents into a local project browser with a searchable media list, approved photo references and source-video playback. Review positions and loop ranges are saved separately for each document and take. [Projects and media](studio/README.md#projects-and-media)

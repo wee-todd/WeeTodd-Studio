@@ -14,12 +14,20 @@ enum H3ImageWorker {
       }
       return loaded.reference
     }
-    let decoder = try H3VideoVAELayout(url: prepared.decoder)
-    try prepared.mode.validateDecoder(imageOnly: decoder.imageOnly)
+    if prepared.nativeImage == nil {
+      let decoder = try H3VideoVAELayout(url: prepared.decoder)
+      try prepared.mode.validateDecoder(imageOnly: decoder.imageOnly)
+    }
+    let imageAdmission = try prepared.nativeImage.map(H3NativeImageRunner.preflight)
     let rows: Int, evaluations: Int
     let runner:H3TwoStageRunner?
     var twoStageMetadata:[String:Any]?
-    if let twoStage {
+    if let image = prepared.nativeImage, let imageAdmission {
+      guard twoStage == nil else { throw H3CheckpointError.invalid("The native H3 still uses its six-evaluation image schedule.") }
+      rows = imageAdmission.packedRows
+      evaluations = image.evaluations
+      runner = nil
+    } else if let twoStage {
       let task=prepared.text.map(H3TwoStageTask.text) ?? .references(prepared.reference!)
       let value=try H3TwoStageRunner(task:task,plan:twoStage.plan,resizeMethod:twoStage.resizeMethod,
         learnedUpscaler:twoStage.learnedUpscaler,learnedUpscalerHeaderSHA256:twoStage.learnedUpscalerHeaderSHA256,
@@ -39,14 +47,13 @@ enum H3ImageWorker {
     let components = root["components"] as! [String: Any]
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     var paths = [prepared.decoder, executable]
-    let metalLibrary = executable.deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("Resources/LTXNative/mlx.metallib")
-    if FileManager.default.fileExists(atPath: metalLibrary.path) { paths.append(metalLibrary) }
-    for key in ["transformer", "text_encoder", "tokenizer", "video_vae"] {
+    paths.append(try NativeMLXMetalLibrary.resolve(executable: executable))
+    for key in ["transformer", "text_encoder", "tokenizer", "video_vae", "plato_conditioning"] {
       if let path = components[key] as? String { paths.append(URL(fileURLWithPath: path)) }
     }
     if prepared.reference != nil, let path = components["vision_encoder"] as? String { paths.append(URL(fileURLWithPath: path)) }
-    paths += (prepared.text?.loRAAdapters ?? prepared.reference!.loRAAdapters).map(\.url)
+    paths += prepared.nativeImage?.referenceURLs ?? []
+    paths += (prepared.text?.loRAAdapters ?? prepared.reference?.loRAAdapters ?? []).map(\.url)
     if let upscaler=twoStage?.learnedUpscaler {paths.append(upscaler)}
     let fingerprint = try H3ImageIdentity.fingerprint(recipe: root, components: paths)
     if let expected = fields["expected_fingerprint"] as? String, expected != fingerprint {
@@ -56,11 +63,27 @@ enum H3ImageWorker {
     var normalizedRecipe = root
     var savedFields = fields; savedFields.removeValue(forKey: "expected_fingerprint")
     normalizedRecipe["still_image"] = savedFields
-    let seed = prepared.text?.seed ?? prepared.reference!.seed
-    let configuration: [String: Any] = ["width": geometry.width, "height": geometry.height,
+    let seed = prepared.nativeImage?.seed ?? prepared.text?.seed ?? prepared.reference!.seed
+    var configuration: [String: Any] = ["width": geometry.width, "height": geometry.height,
       "steps": evaluations, "seed": seed, "decoderMode": prepared.mode.rawValue,
       "frameSelection": prepared.selection.rawValue,
       "selectedFrame": prepared.mode.selectedIndex(prepared.selection), "sourceTask": prepared.sourceTask]
+    if let image = prepared.nativeImage, let admission = imageAdmission {
+      configuration["modelFamily"] = "MiniMaxAI/MiniMax-H3-Image"
+      configuration["sampler"] = "lcm"
+      configuration["sigmas"] = image.sigmas
+      configuration["transformerWeightCacheGB"] = 0
+      configuration["conditioningSource"] = "Qwen3.5-4B Plato"
+      configuration["conditioningSHA256"] = components["plato_conditioning_sha256"]
+      configuration["conditioningModelSHA256"] = components["plato_model_sha256"]
+      configuration["conditioningKeySHA256"] = components["plato_key_sha256"]
+      configuration["conditioningRows"] = admission.textRows
+      configuration["referenceCount"] = image.referenceURLs.count
+      configuration["referenceCanvases"] = admission.referenceCanvases
+      configuration["visionCanvases"] = admission.visionCanvases
+      configuration["referenceRows"] = admission.referenceRows
+      configuration["visualPadRowsPerPicture"] = admission.visualPadRows
+    }
     let normalized: [String: Any] = ["engine": "h3", "prompt": root["prompt"]!,
       "modelID": components["transformer"]!, "configuration": configuration, "recipe": normalizedRecipe]
     var result: [String: Any] = ["nativeRuntime": "swift-mlx", "jobID": envelope.jobID.uuidString,
@@ -71,6 +94,8 @@ enum H3ImageWorker {
       "preflightSeconds": Date().timeIntervalSince(started)]
     if let twoStageMetadata {result["twoStage"]=twoStageMetadata}
     guard render else { return result }
+    let lease = try H3MLXWorker.acquireInferenceLease()
+    defer { lease.release() }
     let output = URL(fileURLWithPath: envelope.outputDirectory)
     let manager = FileManager.default
     guard !manager.fileExists(atPath: output.path), manager.fileExists(atPath: output.deletingLastPathComponent().path) else {
@@ -102,14 +127,15 @@ enum H3ImageWorker {
       emitProgress(event)
     }
     let sampled: H3SampledLatents
-    if let runner {
+    if let imageAdmission { sampled = try H3NativeImageRunner.sample(imageAdmission, progress: progress) }
+    else if let runner {
       sampled=try runner.sample(progress:progress) {stage,seconds in timings[stage]=seconds}
     } else if let text = prepared.text { sampled = try H3T2VARunner.sample(text, progress: progress) }
     else { sampled = try H3Ref2VAStillRunner.sample(prepared.reference!, progress: progress) }
     try Task.checkCancellation()
     emitProgress(["event": "progress", "stage": "image_decode", "fraction": 0.85, "message": "Decoding H3 still image"])
     let memory = prepared.text?.videoDecodeMemoryMode ?? prepared.reference?.videoDecodeMemoryMode
-    let precision = prepared.text?.videoDecodePrecision ?? prepared.reference!.videoDecodePrecision
+    let precision = prepared.text?.videoDecodePrecision ?? prepared.reference?.videoDecodePrecision ?? .defaultPrecision
     let decodeStarted=Date()
     let png = try H3ImageOutput.decode(videoRows: sampled.rows.video, geometry: geometry,
       decoder: prepared.decoder, mode: prepared.mode, selection: prepared.selection,

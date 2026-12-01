@@ -6,9 +6,14 @@ import Foundation
 public enum H3QwenMRoPE {
   public static func positions(request: H3QwenRequest,
     grids: [H3QwenRequest.Grid]) throws -> [[Int32]] {
+    try positions(request: request, grids: grids, maximumRows: H3QwenRequest.maximumTokenRows)
+  }
+
+  static func positions(request: H3QwenRequest, grids: [H3QwenRequest.Grid],
+    maximumRows: Int) throws -> [[Int32]] {
     guard request.visualRanges.count == grids.count,
       request.tokenIDs.count == request.tags.count,
-      (1...H3QwenRequest.maximumTokenRows).contains(request.tokenIDs.count) else {
+      (1...maximumRows).contains(request.tokenIDs.count) else {
       throw H3CheckpointError.invalid("H3 Qwen visual ranges and grids differ.")
     }
     let count = request.tokenIDs.count

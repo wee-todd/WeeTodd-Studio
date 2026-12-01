@@ -12,6 +12,7 @@ public struct H3Geometry: Sendable {
   public static let maximumCanvasPixels = 1376 * 768
   /// Short still windows admit a bounded two-megapixel image without expanding video.
   public static let maximumStillCanvasPixels = 1920 * 1088
+  public static let maximumImageCanvasPixels = 20_000_000
 
   public let canvasAdmission: H3CanvasAdmission
   public var maximumPackedRows: Int { canvasAdmission.maximumPackedRows }
@@ -22,7 +23,8 @@ public struct H3Geometry: Sendable {
   public let audioLatentFrames: Int
   public let stillImageMode: H3StillImageMode?
   public var maximumPixels: Int {
-    stillImageMode == nil ? canvasAdmission.maximumPixels : Self.maximumStillCanvasPixels
+    if stillImageMode == .nativeImage { return Self.maximumImageCanvasPixels }
+    return stillImageMode == nil ? canvasAdmission.maximumPixels : Self.maximumStillCanvasPixels
   }
 
   public var videoRows: Int { videoLatentFrames * (height / 32) * (width / 32) }
@@ -54,10 +56,15 @@ public struct H3Geometry: Sendable {
   }
 
   public init(width: Int, height: Int, stillImageMode: H3StillImageMode) throws {
-    guard (32...1920).contains(width), (32...1920).contains(height),
+    let native = stillImageMode == .nativeImage
+    let maximumSide = native ? 8192 : 1920
+    let maximumPixels = native ? Self.maximumImageCanvasPixels : Self.maximumStillCanvasPixels
+    guard (32...maximumSide).contains(width), (32...maximumSide).contains(height),
       width.isMultiple(of: 32), height.isMultiple(of: 32),
-      width * height <= Self.maximumStillCanvasPixels else {
-      throw H3GeometryError.invalid("H3 stills require 32-pixel multiples, sides at most 1920 and a 1920 × 1088 pixel budget.")
+      width * height <= maximumPixels else {
+      throw H3GeometryError.invalid(native
+        ? "MiniMax-H3-Image requires 32-pixel multiples, sides at most 8192 and at most 20 MP."
+        : "H3 stills require 32-pixel multiples, sides at most 1920 and a 1920 × 1088 pixel budget.")
     }
     self.canvasAdmission = .ordinary
     self.stillImageMode = stillImageMode

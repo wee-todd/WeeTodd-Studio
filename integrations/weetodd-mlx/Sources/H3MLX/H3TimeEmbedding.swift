@@ -10,19 +10,26 @@ public enum H3TimeEmbedding {
   /// Released FL2VA pruned checkpoints replace the original timestep MLP
   /// with linearly interpolated rank-64 coordinates. No SiLU follows them.
   public static func interpolateCurve(table: [Float], timesteps: [Float]) throws -> [Float] {
-    guard table.count == 1001 * 64, table.allSatisfy(\.isFinite),
+    try interpolateCurve(table: table, timesteps: timesteps, curve: .fl2va)
+  }
+
+  static func interpolateCurve(table: [Float], timesteps: [Float],
+    curve: H3AdaLNCurve) throws -> [Float] {
+    let rank = curve.rank
+    let intervals = curve.grid - 1
+    guard table.count == curve.grid * rank, table.allSatisfy(\.isFinite),
       timesteps.allSatisfy(\.isFinite) else {
-      throw H3CheckpointError.invalid("Invalid H3 FL2VA AdaLN curve table.")
+      throw H3CheckpointError.invalid("Invalid H3 AdaLN curve table.")
     }
-    var result = [Float](repeating: 0, count: timesteps.count * 64)
+    var result = [Float](repeating: 0, count: timesteps.count * rank)
     for (row, timestep) in timesteps.enumerated() {
-      let position = min(1, max(0, timestep)) * 1000
-      let lower = min(Int(floor(position)), 999)
+      let position = min(1, max(0, timestep)) * Float(intervals)
+      let lower = min(Int(floor(position)), intervals - 1)
       let fraction = position - Float(lower)
-      for column in 0..<64 {
-        let a = table[lower * 64 + column]
-        let b = table[(lower + 1) * 64 + column]
-        result[row * 64 + column] = a * (1 - fraction) + b * fraction
+      for column in 0..<rank {
+        let a = table[lower * rank + column]
+        let b = table[(lower + 1) * rank + column]
+        result[row * rank + column] = a * (1 - fraction) + b * fraction
       }
     }
     return result
@@ -42,14 +49,14 @@ public enum H3TimeEmbedding {
       throw H3CheckpointError.invalid("H3 timesteps require a bounded floating-point vector.")
     }
     try Task.checkCancellation()
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: true)
     let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, omni: omni)
     let file = try SafeTensorFile(url: tensorURL)
-    if layout.curveRank == 64 {
+    if let curve = layout.curve {
       let table = try file.readFloat32(named: "adaln_t_table")
       let values = try interpolateCurve(table: table,
-        timesteps: timesteps.asType(.float32).asArray(Float.self))
-      let result = MLXArray(values, [timesteps.shape[0], 64])
+        timesteps: timesteps.asType(.float32).asArray(Float.self), curve: curve)
+      let result = MLXArray(values, [timesteps.shape[0], curve.rank])
       eval(result)
       try observe("curve", result)
       try file.checkUnchanged(at: tensorURL)

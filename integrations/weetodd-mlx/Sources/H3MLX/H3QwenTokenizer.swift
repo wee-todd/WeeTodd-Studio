@@ -52,7 +52,9 @@ public final class H3QwenTokenizer {
     ranks = map
   }
 
-  public convenience init(url: URL) throws {
+  public convenience init(url: URL) throws { try self.init(url: url, usePublishedSplit: false) }
+
+  convenience init(url: URL, usePublishedSplit: Bool) throws {
     guard url.isFileURL else { throw H3CheckpointError.invalid("Qwen tokenizer must be a local JSON file.") }
     let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
     guard fd >= 0 else { throw H3CheckpointError.invalid("Cannot read Qwen tokenizer.") }
@@ -64,7 +66,7 @@ public final class H3QwenTokenizer {
       throw H3CheckpointError.invalid("Qwen tokenizer is not a bounded regular JSON file.")
     }
     let bytes = try handle.read(upToCount: 32 * 1024 * 1024 + 1) ?? Data()
-    try self.init(bytes: bytes, useCheckpointSplit: false)
+    try self.init(bytes: bytes, useCheckpointSplit: usePublishedSplit)
   }
 
   convenience init(bytes: Data, useCheckpointSplit: Bool) throws {

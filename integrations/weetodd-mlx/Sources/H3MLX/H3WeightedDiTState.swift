@@ -71,6 +71,7 @@ final class H3WeightedDiTState {
   private let fastTiles:H3FastTiles?
   private let preparedWindowSize: Int?
   private var transformerWeightCache:H3TransformerWeightCache?
+  private let isNativeImage: Bool
   private let allowMPP: Bool
   private let experimentalSol: H3SolTaskPolicy?
   private let solGeometry: H3SolGeometry?
@@ -120,6 +121,7 @@ final class H3WeightedDiTState {
     vdn:H3VDNSelection? = nil,
     regenerate:H3RegenerateExecutionContext? = nil,
     preparationObserver: H3PreparationObservation.Observer? = nil,
+    allowNativeImage: Bool = false,
     progress: (Int, Int) -> Void = { _, _ in }) throws {
     let textRows = layout.textRows
     guard (1...50).contains(blockCount),
@@ -132,6 +134,16 @@ final class H3WeightedDiTState {
       (1...layout.maximumPackedRows).contains(layout.tags.count) else {
       throw H3CheckpointError.invalid("Invalid H3 denoiser preparation request.")
     }
+    let checkpointLayout = try H3CheckpointSource.layout(checkpointURL, omni: omni?.source, allowNativeImage: allowNativeImage)
+    isNativeImage = checkpointLayout.isNativeImage
+    if checkpointLayout.isNativeImage {
+      guard layout.audioRows == 0, projectionMode == .weightDecoded,
+        nativeWorkerURL == nil, experimentalSol == nil, funControl == nil, vdn == nil,
+        turboLoRAURL == nil, additionalLoRAs.isEmpty,
+        (loRAAdapters ?? []).isEmpty, regenerate == nil, omni == nil else {
+        throw H3CheckpointError.invalid("MiniMax-H3-Image requires its audio-free native image workflow without video controls or adapters.")
+      }
+    }
     if let funControl {
       guard blockCount == 50, case .audiovisual(let packed) = layout,
         packed.conditionVideoRows == 0,
@@ -139,8 +151,7 @@ final class H3WeightedDiTState {
         funControl.strength.isFinite, (0...1).contains(funControl.strength) else {
         throw H3CheckpointError.invalid("H3 Fun control requires a compatible dense T2VA transformer and matching guide rows.")
       }
-      _ = try H3FunControlLayout(url: funControl.checkpoint,
-        base: H3CheckpointLayout(url: checkpointURL))
+      _ = try H3FunControlLayout(url: funControl.checkpoint, base: checkpointLayout)
     }
     if let regenerate {
       guard case .audiovisual(let packed)=layout,packed.conditionVideoRows == 0,
@@ -186,7 +197,7 @@ final class H3WeightedDiTState {
     if let vdn {
       guard blockCount == 50,funControl == nil,effective.isEmpty,
         case .audiovisual(let packed)=layout,
-        (try H3CheckpointLayout(url:checkpointURL).curveRank == nil ? vdn.adalnInputGrid == nil :
+        (checkpointLayout.curveRank == nil ? vdn.adalnInputGrid == nil :
           (vdn.variant == .fiftyStep || vdn.adalnInputGrid != nil)) else {
         throw H3CheckpointError.invalid("VDN denoising requires the complete T2VA backbone and correct original-width adapter coordinates without other adapters or controls.")
       }
@@ -199,7 +210,6 @@ final class H3WeightedDiTState {
         throw H3CheckpointError.invalid("Invalid shared Omni transformer strategy.")
       }
     }
-    let checkpointLayout = try H3CheckpointSource.layout(checkpointURL, omni: omni?.source)
     self.experimentalSol = experimentalSol
     if let experimentalSol {
       let referenceLayout:Bool
@@ -260,7 +270,7 @@ final class H3WeightedDiTState {
     let refined = try H3PreparationObservation.measure(.tokenRefinement,
       observer: preparationObserver) {
       try H3TokenRefiner.evaluate(checkpointURL: checkpointURL,
-        input: projected, lora: application, omni: omni?.source)
+        input: projected, lora: application, omni: omni?.source, allowNativeImage: isNativeImage)
     }
     let (time, loraTime) = try H3PreparationObservation.measure(.timeAndSmallMetadata,
       observer: preparationObserver) {
@@ -290,7 +300,7 @@ final class H3WeightedDiTState {
     modulationLoRAInputs = loraTime
     if let funControl {
       self.funControl = try H3FunControlState(condition: funControl,
-        timeEmbeddings: time, base: H3CheckpointLayout(url: checkpointURL))
+        timeEmbeddings: time, base: checkpointLayout)
     }
     progress(blockCount, blockCount)
   }
@@ -353,6 +363,9 @@ final class H3WeightedDiTState {
     var succeeded = false
     defer { if (nativeWorkerURL != nil || transformerWeightCache != nil || omni != nil) && !succeeded { unload() } }
     guard omni == nil || completedEvaluations < 8 else { throw H3CheckpointError.invalid("Omni supports exactly eight evaluations.") }
+    guard !isNativeImage || completedEvaluations < H3ImageLCMSampler.sigmas.count - 1 else {
+      throw H3CheckpointError.invalid("MiniMax-H3-Image exhausted its validated evaluation schedule.")
+    }
     guard nativeWorkerURL == nil || completedEvaluations < 4 else {
       throw H3CheckpointError.invalid("Experimental NNC supports exactly four transformer evaluations.")
     }
@@ -418,7 +431,8 @@ final class H3WeightedDiTState {
       audio=try H3InputProjection.evaluateRegenerate(checkpointURL:checkpointURL,kind:.audio,input:audioLatents)
     } else {
       video=try H3InputProjection.evaluate(checkpointURL:checkpointURL,kind:.video,input:videoLatents,omni:omni?.source).asType(.bfloat16)
-      audio=try H3InputProjection.evaluate(checkpointURL:checkpointURL,kind:.audio,input:audioLatents,omni:omni?.source).asType(.bfloat16)
+      audio = isNativeImage ? MLXArray.zeros([1, 0, 5376], dtype: .bfloat16)
+        : try H3InputProjection.evaluate(checkpointURL:checkpointURL,kind:.audio,input:audioLatents,omni:omni?.source).asType(.bfloat16)
     }
     let packed = try layout.pack(text: text, video: video, audio: audio,
       timestepIndices: timestepIndices)
@@ -534,7 +548,9 @@ final class H3WeightedDiTState {
       timestepIndices: packed.timestepIndices,
       videoIndices: packed.videoIndices,
       audioIndices: packed.audioIndices, maximumRows: layout.maximumPackedRows,
-      residualPrecision: .bfloat16, lora:regenerate == nil ? application:nil,loraInput:modulationLoRAInputs,observe: { _, _ in })
+      residualPrecision: .bfloat16, imageSigma: isNativeImage ? H3ImageLCMSampler.sigmas[completedEvaluations] : nil,
+      imageNextSigma: isNativeImage ? H3ImageLCMSampler.sigmas[completedEvaluations + 1] : nil,
+      lora:regenerate == nil ? application:nil,loraInput:modulationLoRAInputs,observe: { _, _ in })
     completedEvaluations += 1
     succeeded = true
     return result

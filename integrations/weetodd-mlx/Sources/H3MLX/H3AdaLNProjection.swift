@@ -22,12 +22,12 @@ public enum H3AdaLNProjection {
     deferredFastLoading: Bool = true, omni: H3OmniCheckpoint? = nil) throws -> MLXArray {
     guard (0..<50).contains(blockIndex), timeEmbeddings.ndim == 2,
       (1...128).contains(timeEmbeddings.shape[0]),
-      [64, 2688].contains(timeEmbeddings.shape[1]),
+      [8, 64, 2688].contains(timeEmbeddings.shape[1]),
       timeEmbeddings.dtype.isFloatingPoint else {
       throw H3CheckpointError.invalid("Invalid H3 AdaLN block or time embedding shape.")
     }
     try Task.checkCancellation()
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: true)
     guard timeEmbeddings.shape[1] == (layout.curveRank ?? 2688) else {
       throw H3CheckpointError.invalid("H3 AdaLN coordinates differ from the checkpoint.")
     }
@@ -44,15 +44,19 @@ public enum H3AdaLNProjection {
       }
     }
     let name = layout.prefix + "blocks.\(blockIndex).adaln_proj.linear.weight"
-    if layout.curveRank == 64 {
+    if let rank = layout.curveRank {
       let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, block: blockIndex, omni: omni)
-    let file = try SafeTensorFile(url: tensorURL)
+      let file = try SafeTensorFile(url: tensorURL)
       let weight = try file.withTensorBytes(named: name) {
-        MLXArray($0, [96768, 64], type: Float.self)
+        layout.isNativeImage
+          ? MLXArray($0, [96768, rank], type: UInt16.self).view(dtype: .float16).asType(.float32)
+          : MLXArray($0, [96768, rank], type: Float.self)
       }
       let bias = try file.withTensorBytes(named:
         layout.prefix + "blocks.\(blockIndex).adaln_proj.linear.bias") {
-        MLXArray($0, [96768], type: Float.self)
+        layout.isNativeImage
+          ? MLXArray($0, [96768], type: UInt16.self).view(dtype: .bfloat16).asType(.float32)
+          : MLXArray($0, [96768], type: Float.self)
       }
       let base = addMM(bias, timeEmbeddings.asType(.float32), weight.T)
       let applied = try lora?.apply(base:base,input:loraInput ?? timeEmbeddings,

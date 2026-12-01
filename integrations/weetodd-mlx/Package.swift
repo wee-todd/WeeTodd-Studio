@@ -2,7 +2,7 @@
 import PackageDescription
 let package = Package(
   name: "WeeToddMLX", platforms: [.macOS(.v14)],
-  products: [.executable(name: "WeeToddH3LTXFinish", targets: ["WeeToddH3LTXFinish"]), .library(name: "ReCaVSRMLX", targets: ["ReCaVSRMLX"]), .executable(name: "WeeToddReCaVSR", targets: ["WeeToddReCaVSR"]), .executable(name: "WeeToddFlashVSRWorker", targets: ["WeeToddFlashVSRWorker"]), .executable(name: "WeeToddH3MLXWorker", targets: ["WeeToddH3MLXWorker"]), .executable(name: "WeeToddMLXDecodeProbe", targets: ["WeeToddMLXDecodeProbe"]), .executable(name: "WeeToddMLXPipelineProbe", targets: ["WeeToddMLXPipelineProbe"]), .executable(name: "WeeToddMLXDenoiserProbe", targets: ["WeeToddMLXDenoiserProbe"]), .executable(name: "WeeToddMLXStackProbe", targets: ["WeeToddMLXStackProbe"]), .executable(name: "WeeToddMLXBlockProbe", targets: ["WeeToddMLXBlockProbe"]), .library(name: "LTX25MLX", targets: ["LTX25MLX"]), .library(name: "H3MLX", targets: ["H3MLX"]), .library(name: "FlashVSRMLX", targets: ["FlashVSRMLX"]), .executable(name: "WeeToddRelayVSR", targets: ["WeeToddRelayVSR"])],
+  products: [.executable(name: "WeeToddH3Encode", targets: ["WeeToddH3Encode"]), .executable(name: "WeeToddH3LTXFinish", targets: ["WeeToddH3LTXFinish"]), .library(name: "ReCaVSRMLX", targets: ["ReCaVSRMLX"]), .executable(name: "WeeToddReCaVSR", targets: ["WeeToddReCaVSR"]), .executable(name: "WeeToddFlashVSRWorker", targets: ["WeeToddFlashVSRWorker"]), .executable(name: "WeeToddH3MLXWorker", targets: ["WeeToddH3MLXWorker"]), .executable(name: "WeeToddMLXDecodeProbe", targets: ["WeeToddMLXDecodeProbe"]), .executable(name: "WeeToddMLXPipelineProbe", targets: ["WeeToddMLXPipelineProbe"]), .executable(name: "WeeToddMLXDenoiserProbe", targets: ["WeeToddMLXDenoiserProbe"]), .executable(name: "WeeToddMLXStackProbe", targets: ["WeeToddMLXStackProbe"]), .executable(name: "WeeToddMLXBlockProbe", targets: ["WeeToddMLXBlockProbe"]), .library(name: "LTX25MLX", targets: ["LTX25MLX"]), .library(name: "H3MLX", targets: ["H3MLX"]), .library(name: "FlashVSRMLX", targets: ["FlashVSRMLX"]), .executable(name: "WeeToddRelayVSR", targets: ["WeeToddRelayVSR"])],
   dependencies: [
     .package(path: "../weetodd-inference"),
     .package(url: "https://github.com/ml-explore/mlx-swift.git", revision: "901941965d82e4a216d4d117231d847d194c563d"),
@@ -41,6 +41,8 @@ let package = Package(
       .product(name: "MLXNN", package: "mlx-swift"),
     ]),
     .testTarget(name: "RelayVSRTests", dependencies: ["RelayVSR"]),
+    .executableTarget(name: "WeeToddH3Encode", dependencies: ["H3MLX",
+      .product(name: "InferenceContracts", package: "weetodd-inference"), .product(name: "MLX", package: "mlx-swift")]),
     .executableTarget(name: "WeeToddH3MLXWorker", dependencies: ["H3MLX",
       .product(name: "InferenceContracts", package: "weetodd-inference"),
       .product(name: "InferenceMedia", package: "weetodd-inference"),

@@ -65,7 +65,7 @@ public enum H3InputProjection {
       throw H3CheckpointError.invalid("Invalid H3 \(kind.rawValue) input shape.")
     }
     try Task.checkCancellation()
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: true)
     let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, omni: omni)
     let file = try SafeTensorFile(url: tensorURL)
     defer {

@@ -5,13 +5,13 @@ import MLX
 /// contract. The chunk callback receives complete frames for live preview or
 /// streaming publication, and can discard them before the next decode.
 public enum H3VideoVAEDecoder {
-  private struct TileAxis {
+  struct TileAxis {
     let starts: [Int]
     let lengths: [Int]
     let overlaps: [Int]
   }
 
-  private static func splitTiles(_ length: Int) -> TileAxis {
+  static func splitTiles(_ length: Int) -> TileAxis {
     let tileSize = 256
     let minimumOverlap = 64
     let ratio = 16
@@ -69,7 +69,7 @@ public enum H3VideoVAEDecoder {
     try decodeChunks(checkpointURL:checkpointURL,latent:latent,retainWeights:true,maximumSpatialTiles:512,onChunk:onChunk)
   }
 
-  private static func blend(_ previous: MLXArray, _ current: MLXArray,
+  static func blend(_ previous: MLXArray, _ current: MLXArray,
     extent: Int, axis: Int) -> MLXArray {
     let count = min(extent, previous.shape[axis], current.shape[axis])
     guard count > 0 else { return current }

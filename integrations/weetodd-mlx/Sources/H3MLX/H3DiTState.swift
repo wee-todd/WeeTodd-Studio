@@ -36,6 +36,7 @@ public final class H3DiTState {
     vdn:H3VDNSelection? = nil,
     regenerate:H3RegenerateExecutionContext? = nil,
     preparationObserver: H3PreparationObservation.Observer? = nil,
+    allowNativeImage: Bool = false,
     progress: (Int, Int) -> Void = { _, _ in }) throws {
     self.layout = layout
     core = try H3WeightedDiTState(checkpointURL: checkpointURL,
@@ -44,7 +45,7 @@ public final class H3DiTState {
       projectionMode: projectionMode, allowMPP: allowMPP, transformerWeightCacheGB:transformerWeightCacheGB, experimentalSol:experimentalSol, turboLoRAURL: turboLoRAURL,
       turboLoRAStrength: turboLoRAStrength,
       additionalLoRAs: additionalLoRAs, loRAAdapters: loRAAdapters, funControl: funControl,vdn:vdn,regenerate:regenerate,
-      preparationObserver: preparationObserver, progress: progress)
+      preparationObserver: preparationObserver, allowNativeImage: allowNativeImage, progress: progress)
   }
 
   public func predict(videoLatents: MLXArray, audioLatents: MLXArray,
@@ -107,6 +108,7 @@ public final class H3ReferenceDiTState: H3ReferenceVelocityPredictor {
     turboLoRAURL: URL? = nil, turboLoRAStrength: Float = 1,
     additionalLoRAs: [H3LoRAAdapter] = [],
     loRAAdapters: [H3LoRAAdapter]? = nil,
+    allowNativeImage: Bool = false,
     progress: (Int, Int) -> Void = { _, _ in }) throws {
     self.layout = layout
     core = try H3WeightedDiTState(checkpointURL: checkpointURL,
@@ -115,7 +117,8 @@ public final class H3ReferenceDiTState: H3ReferenceVelocityPredictor {
       projectionMode: projectionMode, allowMPP: allowMPP, nativeWorkerURL: nativeWorkerURL, transformerWeightCacheGB:transformerWeightCacheGB,
       experimentalSol: experimentalSol, turboLoRAURL: turboLoRAURL,
       turboLoRAStrength: turboLoRAStrength,
-      additionalLoRAs: additionalLoRAs, loRAAdapters: loRAAdapters, progress: progress)
+      additionalLoRAs: additionalLoRAs, loRAAdapters: loRAAdapters,
+      allowNativeImage: allowNativeImage, progress: progress)
   }
 
   public func predict(videoLatents: MLXArray, audioLatents: MLXArray,

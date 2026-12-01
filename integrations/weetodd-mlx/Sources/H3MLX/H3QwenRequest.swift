@@ -11,7 +11,14 @@ public struct H3QwenRequest: Sendable {
   public static let maximumVisualPads = 1024
   public static let maximumTokenRows = maximumTextRows + maximumVisualPads
 
-  private static func validateBudget(tokenRows: Int, visualPads: Int) throws {
+  public static let maximumImageTextRows = 4096
+  public static let maximumImageVisualPads = 16_384
+  public static let maximumImageTokenRows = maximumImageTextRows + maximumImageVisualPads
+
+  private static func validateBudget(tokenRows: Int, visualPads: Int, imageModel: Bool = false) throws {
+    let maximumVisualPads = imageModel ? Self.maximumImageVisualPads : Self.maximumVisualPads
+    let maximumTokenRows = imageModel ? Self.maximumImageTokenRows : Self.maximumTokenRows
+    let maximumTextRows = imageModel ? Self.maximumImageTextRows : Self.maximumTextRows
     guard (0...maximumVisualPads).contains(visualPads), tokenRows >= visualPads,
       tokenRows <= maximumTokenRows else {
       throw H3CheckpointError.invalid("H3 Qwen context exceeds \(maximumVisualPads) visual pads or \(maximumTokenRows) combined rows.")
@@ -150,7 +157,11 @@ public struct H3QwenRequest: Sendable {
   /// Build the FL2VA keyframe presentation from already validated processor
   /// grids. Each 2×2 patch merge produces one image-pad row.
   public static func keyframes(prompt: String, grids: [Grid],
-    tokenizer: H3QwenTokenizer) throws -> Self {
+    tokenizer: H3QwenTokenizer, imageModel: Bool = false) throws -> Self {
+    let maximumVisualPads = imageModel ? Self.maximumImageVisualPads : Self.maximumVisualPads
+    guard !imageModel || grids.count <= 4 else {
+      throw H3CheckpointError.invalid("MiniMax-H3-Image accepts at most four pictures.")
+    }
     var ids: [Int32] = []
     var tags: [Int32] = []
     var ranges: [Range<Int>] = []
@@ -168,10 +179,10 @@ public struct H3QwenRequest: Sendable {
       }
       let pads = grid.temporal * (grid.height / 2) * (grid.width / 2)
       visualPads += pads
-      guard pads > 0, visualPads <= Self.maximumVisualPads else {
+      guard pads > 0, visualPads <= maximumVisualPads else {
         throw H3CheckpointError.invalid("H3 Qwen visual grid exceeds its token window.")
       }
-      try appendText("<Picture \(index + 1)>: ")
+      try appendText(imageModel ? "Picture \(index + 1): " : "<Picture \(index + 1)>: ")
       let start = try tokenizer.encode("<|vision_start|>")
       let pad = try tokenizer.encode("<|image_pad|>")
       let end = try tokenizer.encode("<|vision_end|>")
@@ -186,7 +197,7 @@ public struct H3QwenRequest: Sendable {
       ranges.append(lower..<ids.count)
     }
     try appendText(prompt)
-    try Self.validateBudget(tokenRows:ids.count,visualPads:visualPads)
+    try Self.validateBudget(tokenRows:ids.count,visualPads:visualPads,imageModel:imageModel)
     guard ids.count == tags.count,
       ids.allSatisfy({ (0..<151936).contains($0) }) else {
       throw H3CheckpointError.invalid("H3 Qwen request contains invalid token rows.")

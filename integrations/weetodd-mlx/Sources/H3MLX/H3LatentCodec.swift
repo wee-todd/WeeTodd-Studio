@@ -18,12 +18,22 @@ public enum H3LatentCodec {
       standardDeviation.allSatisfy({ $0.isFinite && $0 > 0 }) else {
       throw H3CheckpointError.invalid("Invalid H3 reference video encoder latents.")
     }
+    let offset = MLXArray(mean).reshaped([1, 1, 1, 1, 24])
+    let scale = MLXArray(standardDeviation).reshaped([1, 1, 1, 1, 24])
+    return try packNormalizedVideo((latents.asType(.float32) - offset) / scale)
+  }
+
+  static func packNormalizedVideo(_ latents: MLXArray) throws -> MLXArray {
+    guard latents.ndim == 5, latents.shape[0] == 1, latents.shape[1] > 0,
+      latents.shape[2] > 0, latents.shape[3] > 0,
+      latents.shape[2].isMultiple(of: 2), latents.shape[3].isMultiple(of: 2),
+      latents.shape[4] == 24, latents.dtype == .float32 else {
+      throw H3CheckpointError.invalid("Invalid H3 normalized video latents.")
+    }
     let frames = latents.shape[1]
     let height = latents.shape[2]
     let width = latents.shape[3]
-    let offset = MLXArray(mean).reshaped([1, 1, 1, 1, 24])
-    let scale = MLXArray(standardDeviation).reshaped([1, 1, 1, 1, 24])
-    let result = ((latents.asType(.float32) - offset) / scale)
+    let result = latents
       .reshaped([1, frames, height / 2, 2, width / 2, 2, 24])
       .transposed(0, 1, 2, 4, 6, 3, 5)
       .reshaped([1, frames * height * width / 4, 96])

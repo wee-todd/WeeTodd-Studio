@@ -74,7 +74,7 @@ public enum H3PlatoKeyEncoder {
     return file
   }
 
-  private static func checkedTarget(_ target: URL?) throws -> Data {
+  static func checkedTarget(_ target: URL?) throws -> Data {
     guard let target else { throw H3CheckpointError.invalid("Trained H3 keys require the target Qwen tokenizer.") }
     return try checkedData(target, bytes: 7_032_403, digest: H3PlatoKeySelection.targetTokenizerSHA256)
   }
@@ -93,25 +93,7 @@ public enum H3PlatoKeyEncoder {
     if prompt == cache.prompt, let tokens = cache.tokens, (tokens.lastDonorRows == nil) == (target == nil) {
       return tokens
     }
-    struct Spec: Decodable {
-      struct Model: Decodable { let vocab: [String: Int32]; let merges: [[String]] }
-      struct Pre: Decodable {
-        struct Step: Decodable { let pattern: [String: String]? }
-        let pretokenizers: [Step]
-      }
-      struct Added: Decodable { let id: Int32; let content: String }
-      let model: Model
-      let pre_tokenizer: Pre
-      let added_tokens: [Added]
-    }
-    let spec = try JSONDecoder().decode(Spec.self, from: data)
-    guard let regex = spec.pre_tokenizer.pretokenizers.first?.pattern?["Regex"] else {
-      throw H3CheckpointError.invalid("Missing Qwen3.5 donor token split.")
-    }
-    let encoder = try H3QwenTokenizer(vocabulary: spec.model.vocab,
-      merges: spec.model.merges.map { $0.joined(separator: " ") }, regex: regex,
-      specialIDs: Dictionary(uniqueKeysWithValues: spec.added_tokens.map { ($0.content, $0.id) }),
-      maximumEntries: 250_000)
+    let encoder = try donorTokenizer(data)
     let tokens: TokenPlan
     if let target {
       let segmenter = try H3QwenTokenizer(bytes: target, useCheckpointSplit: true)
@@ -139,6 +121,28 @@ public enum H3PlatoKeyEncoder {
     cache.prompt = prompt
     cache.tokens = tokens
     return tokens
+  }
+
+  static func donorTokenizer(_ data: Data) throws -> H3QwenTokenizer {
+    struct Spec: Decodable {
+      struct Model: Decodable { let vocab: [String: Int32]; let merges: [[String]] }
+      struct Pre: Decodable {
+        struct Step: Decodable { let pattern: [String: String]? }
+        let pretokenizers: [Step]
+      }
+      struct Added: Decodable { let id: Int32; let content: String }
+      let model: Model
+      let pre_tokenizer: Pre
+      let added_tokens: [Added]
+    }
+    let spec = try JSONDecoder().decode(Spec.self, from: data)
+    guard let regex = spec.pre_tokenizer.pretokenizers.first?.pattern?["Regex"] else {
+      throw H3CheckpointError.invalid("Missing Qwen3.5 donor token split.")
+    }
+    return try H3QwenTokenizer(vocabulary: spec.model.vocab,
+      merges: spec.model.merges.map { $0.joined(separator: " ") }, regex: regex,
+      specialIDs: Dictionary(uniqueKeysWithValues: spec.added_tokens.map { ($0.content, $0.id) }),
+      maximumEntries: 250_000)
   }
 
   private static func validateOutputLength(_ count: Int) throws {

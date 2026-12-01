@@ -18,7 +18,10 @@ public enum H3StillReferenceMedia {
   /// Search at most 64 × 64 grid pairs; aspect error takes precedence over area.
   /// Small sources are never enlarged merely to satisfy the model grid.
   public static func resolveCanvas(sourceWidth: Int, sourceHeight: Int,
-    orientation: Int = 1) throws -> Canvas {
+    orientation: Int = 1, maximumPixels: Int = 65_536) throws -> Canvas {
+    guard (4096...2_000_000).contains(maximumPixels) else {
+      throw H3CheckpointError.invalid("Image reference pixel budget must be between 4096 and two million.")
+    }
     guard (32...20_000).contains(sourceWidth), (32...20_000).contains(sourceHeight),
       sourceWidth * sourceHeight <= 100_000_000, (1...8).contains(orientation) else {
       throw H3CheckpointError.invalid("H3 still reference needs valid source dimensions of at least 32 pixels per axis and EXIF orientation 1–8.")
@@ -36,7 +39,7 @@ public enum H3StillReferenceMedia {
     for preparedHeight in stride(from: 32, through: min(height, 2048), by: 32) {
       for preparedWidth in stride(from: 32, through: min(width, 2048), by: 32) {
         let area = preparedWidth * preparedHeight
-        guard (4096...65_536).contains(area) else { continue }
+        guard (4096...maximumPixels).contains(area) else { continue }
         let error = abs(log((Double(preparedWidth) / Double(preparedHeight)) / aspect))
         if error < bestError - 1e-12 || (abs(error - bestError) <= 1e-12 && area > bestArea) {
           best = Canvas(width: preparedWidth, height: preparedHeight)
@@ -82,7 +85,10 @@ public enum H3StillReferenceMedia {
   }
 
   public static func load(path: String, outputGeometry: H3Geometry? = nil,
-    pixelBudgetPercent: Int? = nil) throws -> Loaded {
+    pixelBudgetPercent: Int? = nil, maximumPixels: Int? = nil) throws -> Loaded {
+    guard maximumPixels == nil || (pixelBudgetPercent == nil && outputGeometry == nil) else {
+      throw H3CheckpointError.invalid("Choose one explicit reference sizing policy.")
+    }
     guard (outputGeometry == nil) == (pixelBudgetPercent == nil) else {
       throw H3CheckpointError.invalid("Explicit image pixel budget needs its output canvas.")
     }
@@ -128,7 +134,8 @@ public enum H3StillReferenceMedia {
       try validateCanvas(width: prepared.width, height: prepared.height, pixelBudgetPercent: percent)
       canvas = Canvas(width: prepared.width, height: prepared.height)
     } else {
-      canvas = try resolveCanvas(sourceWidth: sourceWidth, sourceHeight: sourceHeight, orientation: orientation)
+      canvas = try resolveCanvas(sourceWidth: sourceWidth, sourceHeight: sourceHeight, orientation: orientation,
+        maximumPixels:maximumPixels ?? 65_536)
     }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,

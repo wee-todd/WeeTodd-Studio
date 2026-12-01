@@ -222,8 +222,8 @@ enum H3CheckpointSource {
   }
   /// Omni access requires its verified token at every entrypoint. Merely
   /// inspecting a header must never enable an ordinary or Preview request.
-  static func layout(_ root: URL, omni: H3OmniCheckpoint?) throws -> H3CheckpointLayout {
-    guard let omni else { return try H3CheckpointLayout(url: root) }
+  static func layout(_ root: URL, omni: H3OmniCheckpoint?, allowNativeImage: Bool = false) throws -> H3CheckpointLayout {
+    guard let omni else { return try H3CheckpointLayout(url: root, allowNativeImage: allowNativeImage) }
     guard root.standardizedFileURL == omni.url.standardizedFileURL else {
       throw H3CheckpointError.invalid("Omni execution token belongs to another checkpoint.")
     }

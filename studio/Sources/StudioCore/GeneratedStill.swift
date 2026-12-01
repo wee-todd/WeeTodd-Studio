@@ -81,8 +81,50 @@ public struct GeneratedStillTake {
     guard let w = properties[kCGImagePropertyPixelWidth as String] as? Int, w <= WEBP_MAX_DIMENSION,
       let h = properties[kCGImagePropertyPixelHeight as String] as? Int, h <= WEBP_MAX_DIMENSION,
       (properties[kCGImagePropertyOrientation as String] as? Int ?? 1) == 1,
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      image.bitsPerComponent == 8, image.colorSpace?.model == .rgb,
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+    return try Self.encodedWebP(image, format: format)
+  }
+
+  /// Export a still in its RGB profile. Explicit exports can normalize unusual pixel layouts
+  /// to WebP's eight-bit format; the project publisher keeps those originals as PNG.
+  public static func exportWebP(_ image: CGImage) throws -> Data {
+    guard image.width <= WEBP_MAX_DIMENSION, image.height <= WEBP_MAX_DIMENSION else {
+      throw StudioError.invalid("WebP supports images up to 16,383 pixels on each side.")
+    }
+    if let encoded = try encodedWebP(image, format: .lossless) { return encoded }
+    let colorSpace = image.colorSpace?.model == .rgb ? image.colorSpace : CGColorSpace(name: CGColorSpace.sRGB)
+    let stride = image.width * 4
+    guard let colorSpace, let context = CGContext(data: nil, width: image.width, height: image.height,
+      bitsPerComponent: 8, bytesPerRow: stride, space: colorSpace,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      let buffer = context.data else { throw StudioError.invalid("Could not prepare RGB pixels for WebP.") }
+    context.setBlendMode(.copy)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let bytes = buffer.assumingMemoryBound(to: UInt8.self)
+    for pixel in 0..<(image.width * image.height) {
+      let offset = pixel * 4, alpha = Int(bytes[offset + 3])
+      if alpha > 0 && alpha < 255 {
+        for channel in offset..<(offset + 3) {
+          bytes[channel] = UInt8(clamping: (Int(bytes[channel]) * 255 + alpha / 2) / alpha)
+        }
+      }
+    }
+    let data = Data(bytesNoCopy: buffer, count: stride * image.height, deallocator: .none)
+    return try withExtendedLifetime(context) {
+      guard let provider = CGDataProvider(data: data as CFData),
+        let rgb = CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 32,
+          bytesPerRow: stride, space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+          provider: provider, decode: nil, shouldInterpolate: false, intent: image.renderingIntent),
+        let encoded = try encodedWebP(rgb, format: .lossless) else {
+        throw StudioError.invalid("Could not encode the converted RGB pixels as WebP.")
+      }
+      return encoded
+    }
+  }
+
+  private static func encodedWebP(_ image: CGImage, format: GeneratedStillFormat) throws -> Data? {
+    let w = image.width, h = image.height
+    guard image.bitsPerComponent == 8, image.colorSpace?.model == .rgb,
       image.bitmapInfo.intersection(.byteOrderMask) != .byteOrder32Little,
       let backing = image.dataProvider?.data, let bytes = CFDataGetBytePtr(backing),
       CFDataGetLength(backing) >= image.bytesPerRow * h else { return nil }

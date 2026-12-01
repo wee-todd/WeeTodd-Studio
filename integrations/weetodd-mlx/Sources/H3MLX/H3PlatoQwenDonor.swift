@@ -61,7 +61,73 @@ struct H3PlatoQwenDonor {
   }
 
   func encode(_ ids: [Int32], selectedRows: [Int]?, progress: (Int, Int) throws -> Void) throws -> MLXArray {
-    var hidden = try embeddings(ids)
+    try forward(hidden: embeddings(ids), rotary: nil, selectedRows: selectedRows, progress: progress)
+  }
+
+  /// Image pads receive merged ViT features before tap zero and before every causal layer.
+  func encodeImages(_ ids: [Int32], imageFeatures: MLXArray, positions: [[Int32]],
+    selectedRows: [Int], progress: (Int, Int) throws -> Void) throws -> MLXArray {
+    let input = try imageEmbeddings(ids, imageFeatures: imageFeatures)
+    let rotary = try ImageRotary(positions: positions, count: ids.count, dtype: input.dtype)
+    return try forward(hidden: input, rotary: rotary, selectedRows: selectedRows, progress: progress)
+  }
+
+  func imageEmbeddings(_ ids: [Int32], imageFeatures: MLXArray) throws -> MLXArray {
+    // Gather only the distinct lexical embeddings. The merged image rows occupy
+    // one contiguous bank after them. The lookup restores the exact serialized prompt order.
+    let pad: Int32 = 248056
+    let unique = Set(ids.filter { $0 != pad }).sorted()
+    guard !unique.isEmpty, imageFeatures.ndim == 2,
+      imageFeatures.shape == [ids.filter { $0 == pad }.count, geometry.width] else {
+      throw H3CheckpointError.invalid("The Qwen3.5 image-pad sequence and merged ViT features disagree.")
+    }
+    let lexical = try embeddings(unique)
+    let target = Dictionary(uniqueKeysWithValues: unique.enumerated().map { ($0.element, Int32($0.offset)) })
+    var next = Int32(unique.count)
+    let lookup = ids.map { id in
+      if let row = target[id] { return row }
+      defer { next += 1 }
+      return next
+    }
+    let bank = concatenated([lexical, imageFeatures.asType(lexical.dtype)], axis: 0)
+    return bank[MLXArray(lookup)]
+  }
+
+  /// 64 of the 256 channels carry paired rotations. The 32 frequencies use the interleaved
+  /// T/H/W layout of this pinned Qwen3.5 checkpoint (11 temporal, 11 height, 10 width).
+  struct ImageRotary {
+    let cosines: MLXArray
+    let sines: MLXArray
+
+    init(positions: [[Int32]], count: Int, dtype: DType) throws {
+      guard positions.count == 3, positions.allSatisfy({ $0.count == count }) else {
+        throw H3CheckpointError.invalid("Qwen3.5 mRoPE requires three axes over the full donor sequence.")
+      }
+      let inverse = (0..<32).map { pow(Float(10_000_000), -Float($0) / 32) }
+      var values: [Float] = []
+      values.reserveCapacity(count * 32)
+      for row in 0..<count {
+        for frequency in 0..<32 {
+          values.append(Float(positions[frequency % 3][row]) * inverse[frequency])
+        }
+      }
+      let phases = MLXArray(values, [1, 1, count, 32])
+      cosines = cos(phases).asType(dtype)
+      sines = sin(phases).asType(dtype)
+      eval(cosines, sines)
+    }
+
+    func apply(_ heads: MLXArray) -> MLXArray {
+      let low = heads[.ellipsis, ..<32]
+      let high = heads[.ellipsis, 32..<64]
+      return concatenated([low * cosines - high * sines, high * cosines + low * sines,
+        heads[.ellipsis, 64...]], axis: -1)
+    }
+  }
+
+  private func forward(hidden input: MLXArray, rotary: ImageRotary?, selectedRows: [Int]?,
+    progress: (Int, Int) throws -> Void) throws -> MLXArray {
+    var hidden = input
     eval(hidden)
     let lastDepth = adapter?.lastDepth ?? geometry.layerCount
     let indices = selectedRows.map { MLXArray($0.map(Int32.init)) }
@@ -79,7 +145,7 @@ struct H3PlatoQwenDonor {
       let prefix = "layers.\(index)."
       let normed = try MLXFast.rmsNorm(hidden, weight: weight(prefix + "input_layernorm.weight"), eps: 1e-6)
       let attended = (index % 4 == 3)
-        ? try attention(normed, prefix: prefix + "self_attn.")
+        ? try attention(normed, prefix: prefix + "self_attn.", imageRotary: rotary)
         : try recurrentAttention(normed, prefix: prefix + "linear_attn.")
       let residual = hidden + attended
       let ff = try MLXFast.rmsNorm(residual, weight: weight(prefix + "post_attention_layernorm.weight"), eps: 1e-6)
@@ -104,12 +170,13 @@ struct H3PlatoQwenDonor {
     return output
   }
 
-  private func attention(_ x: MLXArray, prefix: String) throws -> MLXArray {
+  private func attention(_ x: MLXArray, prefix: String, imageRotary: ImageRotary?) throws -> MLXArray {
     let count = x.dim(0)
     let qAndGate = try linear(x, prefix + "q_proj").reshaped(count, geometry.attentionHeads, 512)
     func rotary(_ features: MLXArray, name: String) throws -> MLXArray {
       let norm = try MLXFast.rmsNorm(features, weight: weight(prefix + name + "_norm.weight"), eps: 1e-6)
       let headsFirst = norm.transposed(1, 0, 2).expandedDimensions(axis: 0)
+      if let imageRotary { return imageRotary.apply(headsFirst) }
       return MLXFast.RoPE(headsFirst, dimensions: 64, traditional: false,
         base: 10_000_000, scale: 1, offset: 0)
     }

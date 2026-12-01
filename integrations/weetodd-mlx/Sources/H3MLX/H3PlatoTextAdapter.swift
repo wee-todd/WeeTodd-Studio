@@ -5,7 +5,8 @@ import TensorIO
 
 /// Each trained text key and its vision counterpart use six donor taps and the same text factors.
 /// A vision release's additional tensors are outside this text-only operation.
-struct H3PlatoTextAdapter {
+final class H3PlatoTextAdapter {
+  private(set) var applied = Set<String>()
   let file: SafeTensorFile
   let scale: Float
 
@@ -37,6 +38,7 @@ struct H3PlatoTextAdapter {
     guard file.tensors[stem + ".lora_A"] != nil else { return base }
     let a = try H3PlatoKeyEncoder.tensor(file, stem + ".lora_A")
     let b = try H3PlatoKeyEncoder.tensor(file, stem + ".lora_B")
+    applied.insert(name)
     return Self.addingUpdate(to: base, input: input, a: a, b: b, scale: scale)
   }
 

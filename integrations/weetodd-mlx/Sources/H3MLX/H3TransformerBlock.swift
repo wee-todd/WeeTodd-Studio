@@ -30,7 +30,7 @@ public enum H3TransformerBlock {
   }
   static func prepareRotaryAngles(checkpointURL: URL,
     positions: MLXArray, maximumRows: Int = 40_000, omni: H3OmniCheckpoint? = nil) throws -> H3RotaryAngles {
-    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni)
+    let layout = try H3CheckpointSource.layout(checkpointURL, omni: omni, allowNativeImage: true)
     let tensorURL = try H3CheckpointSource.fileURL(checkpointURL, omni: omni)
     let file = try SafeTensorFile(url: tensorURL)
     let angles = try H3CheckpointSource.isPaged(checkpointURL)
@@ -145,7 +145,7 @@ public enum H3TransformerBlock {
       throw H3CheckpointError.invalid("Regenerate premerge requires weight-decoded projection mode.")
     }
     let blockLoRA = try preparedWeights?.prepareLoRA(lora) ?? lora
-    let layout = try preparedWeights?.layout ?? H3CheckpointLayout(url: checkpointURL)
+    let layout = try preparedWeights?.layout ?? H3CheckpointLayout(url: checkpointURL, allowNativeImage: true)
     try validateTrainedAttentionGeometry(variant:layout.fastVariant,tiles:fastTiles,rows:input.shape[1])
     if attendedOverride != nil {
       try validateAttendedOverrideLayout(fastVariant: layout.fastVariant, curveRank: layout.curveRank)
@@ -241,18 +241,17 @@ public enum H3TransformerBlock {
         }
         // Owned FL pages preserve head-major QKV rows, including quantized rows.
         base = try weight.project(activation)
-      } else if layout.curveRank != nil {
+      } else if layout.curveRank != nil && file.tensors[name]?.dtype == "BF16" {
         guard let descriptor = file.tensors[name], descriptor.dtype == "BF16",
           descriptor.shape == [UInt64(rows), UInt64(columns)] else {
-          throw H3CheckpointError.invalid("Missing H3 FL2VA block projection: \(name)")
+          throw H3CheckpointError.invalid("Missing H3 BF16 block projection: \(name)")
         }
         var weight = try file.withTensorBytes(named: name) {
           MLXArray($0, [rows, columns], type: UInt16.self).view(dtype: .bfloat16)
         }
-        // The pruned FL2VA file already uses [head, QKV, channel] rows.
         if qkv {
           weight = H3QKVRowOrder.forHeadMajorAttention(weight,
-            heads: 56, headWidth: 128, groupedSource: false)
+            heads: 56, headWidth: 128, groupedSource: layout.hasGroupedQKV)
         }
         base = matmul(activation, weight.T)
       } else if projectionMode == .activationRotated {

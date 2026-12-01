@@ -6,11 +6,12 @@ public enum H3ImageRecipe {
   public struct Prepared {
     public let text: H3T2VARequest?
     public let reference: H3Ref2VAStillRequest?
+    public let nativeImage: H3NativeImageRequest?
     public let decoder: URL
     public let mode: H3StillImageMode
     public let selection: H3ImageFrameSelection
     public let sourceTask: String
-    public var geometry: H3Geometry { text?.geometry ?? reference!.geometry }
+    public var geometry: H3Geometry { nativeImage?.geometry ?? text?.geometry ?? reference!.geometry }
   }
 
   public static func compile(data: Data,
@@ -24,7 +25,21 @@ public enum H3ImageRecipe {
       let version = fields["version"] as? NSNumber,
       CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1,
       let mode = (fields["mode"] as? String).flatMap(H3StillImageMode.init(rawValue:)),
-      let selection = (fields["frame_selection"] as? String).flatMap(H3ImageFrameSelection.init(rawValue:)),
+      let selection = (fields["frame_selection"] as? String).flatMap(H3ImageFrameSelection.init(rawValue:)) else { throw H3CheckpointError.invalid("Choose a valid H3 still image mode and frame.") }
+
+    guard fields["request_id"] == nil || (fields["request_id"] as? String).flatMap(UUID.init(uuidString:)) != nil,
+      fields["expected_fingerprint"] == nil || (fields["expected_fingerprint"] as? String).map({
+        $0.hasPrefix("sha256:") && $0.utf8.count == 71 && $0.dropFirst(7).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      }) == true else { throw H3CheckpointError.invalid("Invalid H3 image request identity.") }
+    if mode == .nativeImage {
+      guard fields["image_vae"] == nil, selection == .middle else {
+        throw H3CheckpointError.invalid("MiniMax-H3-Image has one output frame and uses its dedicated image VAE.")
+      }
+      let image = try H3NativeImageRequest.compile(root)
+      return Prepared(text: nil, reference: nil, nativeImage: image, decoder: image.decoder,
+        mode: mode, selection: selection, sourceTask: mode.rawValue)
+    }
+    guard
       var components = root["components"] as? [String: Any],
       let sourceTask = components["task"] as? String, ["t2va", "fl2va", "ref2va"].contains(sourceTask),
       components["allow_fl2va_weights_for_ref2va"] == nil || components["allow_fl2va_weights_for_ref2va"] as? Bool == false,
@@ -36,10 +51,6 @@ public enum H3ImageRecipe {
       (config["transformer_backend"] as? String ?? "mlx") == "mlx" else {
       throw H3CheckpointError.invalid("H3 stills require an ordinary image recipe, at most nine image references, and no video-only controls.")
     }
-    guard fields["request_id"] == nil || (fields["request_id"] as? String).flatMap(UUID.init(uuidString:)) != nil,
-      fields["expected_fingerprint"] == nil || (fields["expected_fingerprint"] as? String).map({
-        $0.hasPrefix("sha256:") && $0.utf8.count == 71 && $0.dropFirst(7).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-      }) == true else { throw H3CheckpointError.invalid("Invalid H3 image request identity.") }
     let decoder: String
     if mode == .singleLatent {
       guard let value = fields["image_vae"] as? String, value.hasPrefix("/"), !value.utf8.contains(0) else {
@@ -89,7 +100,7 @@ public enum H3ImageRecipe {
         return .image(try resolveImage(path, digest, geometry))
       }
     }
-    return Prepared(text: text, reference: reference, decoder: URL(fileURLWithPath: decoder),
+    return Prepared(text: text, reference: reference, nativeImage: nil, decoder: URL(fileURLWithPath: decoder),
       mode: mode, selection: selection, sourceTask: sourceTask)
   }
 }
