@@ -278,6 +278,9 @@ LoRA at strength 1. Existing recipes remain on MLX. See [requirements and limits
 **Pika H3 Flex** adds optional six-evaluation native H3 video LoRAs for text, endpoint and
 visual-reference workflows. See [Pika Flex setup and qualification](studio/README.md#pika-h3-flex).
 
+The Studio image workspace saves new stills as quality-100 WebP. Choose lossless WebP or PNG in
+**Tools → Save generated stills as**.
+
 **Native Qwen-Image-2.1** adds local image generation and editing to the existing image workspace.
 Choose **Local MLX · Qwen**, prepare the 8-bit model, and use up to ten ordered image inputs (including
 the canvas), with live previews and stage/step progress. Studio owns inference and staged model

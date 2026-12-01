@@ -96,9 +96,10 @@ final class RippleImageWorkspaceTests: XCTestCase {
 
   @MainActor func testLateGeneratedCandidateCannotLandInReopenedMovie() async throws {
     var active: StudioStore?
-    let (store, context, path) = try fixture { _, _, _, _ in
+    let (store, context, path) = try fixture { _, _, _, output in
       if let active { try active.replaceDocument(active.project, url: nil, isDirty: false) }
-      return ["asset": ["path": "/saved-candidate.png"]]
+      let file = try generatedPNG(in: XCTUnwrap(output), width: 768, height: 512)
+      return ["asset": ["path": file.path, "width": 768, "height": 512]]
     }
     active = store
     store.drawThingsConnections = [DrawThingsConnection(id: "local")]

@@ -3573,7 +3573,7 @@ toward admission.
 **Progress and previews:** loading, image/text encoding, attention preparation, sampling step/layer,
 final decoding and saving report progress. Approximate latent previews update at most once every
 two seconds plus the last step, without reloading the VAE or changing sampling randomness. Final
-PNG output retains RGBA. Previews are temporary and removed on completion, failure or cancellation.
+The worker’s PNG output retains RGBA. Studio’s WebP exports preserve the alpha channel. Previews are temporary and removed on completion, failure or cancellation.
 Weighted local jobs share a cancellable cross-process queue; each component unloads before the
 next weighted stage. Cancellation checks run between shards, encoder/transformer layers and VAE
 blocks, with a process termination fallback if a worker stalls.
@@ -3594,6 +3594,12 @@ text and transparency quality still need further review. See [implementation sta
 for measured cases and remaining qualification.
 
 ### Images, clips, and LoRAs
+
+The image workspace saves new H3, MOSS, Qwen and Draw Things stills as quality-100 WebP.
+To select lossless WebP or PNG, open **Tools → Save generated stills as**. The choice persists
+across launches and applies to character-sheet generations too. Each finished take includes an
+image and a receipt with its generation settings, original render hash and saved-file hash.
+Deep-color images and rasters that WebP cannot represent keep their source PNG.
 
 Use the **+ → Generate Image…** action on Global, Project, or Clip Assets. The whole-window prompt
 editor provides a central canvas, a separate ordered mood board (eight active Draw Things cards

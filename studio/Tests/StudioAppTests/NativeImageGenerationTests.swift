@@ -18,12 +18,13 @@ final class NativeImageGenerationTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     var commands: [String] = []
-    let store = StudioStore(dataDirectory: root, restoreSession: false, invocation: { command, _, payload, _ in
+    let store = StudioStore(dataDirectory: root, restoreSession: false, invocation: { command, _, payload, output in
       commands.append(command)
       XCTAssertNil(payload["connection"])
       let request = try XCTUnwrap(payload["nativeImageRequest"] as? [String: Any])
       if command == "image-preflight" { return ["eligibility": "allowed"] }
-      return ["asset": ["path": root.appendingPathComponent("image.png").path, "width": 512, "height": 512],
+      let file = try generatedPNG(in: XCTUnwrap(output), width: 512, height: 512)
+      return ["asset": ["path": file.path, "width": 512, "height": 512],
         "fingerprint": "test", "normalizedRequest": request]
     })
     var draft = DrawThingsImageDraft(destination: ImageAssetDestination(scope: .project, projectID: store.project.id))
@@ -34,5 +35,8 @@ final class NativeImageGenerationTests: XCTestCase {
     await store.generateImageAsset()
     XCTAssertEqual(commands, ["image-preflight", "image-generate"])
     XCTAssertEqual(store.project.assets.last?.generation?.provider, "nativeMLX")
+    let preview = URL(fileURLWithPath: try XCTUnwrap(store.imagePreviewPath))
+    XCTAssertEqual(preview.pathExtension, GeneratedStillFormat.preferred == .png ? "png" : "webp")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
   }
 }

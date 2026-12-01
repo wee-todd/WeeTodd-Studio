@@ -1,5 +1,5 @@
 {
-  "originHash" : "e4a13ccaba54f86caafb38f02554d55812078cbe2dd8e1a98d1708ac7789d264",
+  "originHash" : "61bc6ebc9f382d8f2da7acf7e3702b37c3ef0907273ff9f8e378880d0e40f13a",
   "pins" : [
     {
       "identity" : "ccv",
@@ -16,6 +16,15 @@
       "state" : {
         "revision" : "86b5096ac59ab46e66bd1f6377c604bc1dab0bc2",
         "version" : "1.5.1"
+      }
+    },
+    {
+      "identity" : "libwebp-xcode",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/SDWebImage/libwebp-Xcode.git",
+      "state" : {
+        "revision" : "2b5256c29ff4e20f2a0d5ee863b62b1a22144434",
+        "version" : "1.6.0"
       }
     },
     {

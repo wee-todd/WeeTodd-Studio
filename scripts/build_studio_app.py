@@ -240,6 +240,7 @@ def build_bundle(root: Path, configuration: str, app: Path, drawthings: Path | N
     source = resources / "RendererSource"
     source.mkdir(parents=True, exist_ok=True)
     shutil.copy2(root / "studio/Resources/AppIcon.icns", resources / "AppIcon.icns")
+    shutil.copytree(root / "studio/Resources/WebP", resources / "WebP")
     for name in ("src", "scripts"):
         shutil.copytree(
             root / name,

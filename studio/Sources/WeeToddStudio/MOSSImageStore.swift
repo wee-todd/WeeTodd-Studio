@@ -103,14 +103,16 @@ struct PreparedMOSSImage {
       root["expectedFingerprint"] = prepared.fingerprint
       let file = prepared.directory.appendingPathComponent("render.json")
       try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]).write(to: file, options: .atomic)
-      let output = dataDirectory.appendingPathComponent("Generated Images/" + UUID().uuidString)
+      let take = try GeneratedStillTake(directory: dataDirectory.appendingPathComponent("Generated Images/" + UUID().uuidString))
+      let output = take.worker
       let result = try await bridge.invoke("moss-native-render", runtime: runtime, payload: ["recipePath": file.path], output: output)
       try NativeMOSSImageResult.validateTextEncoder(result, expected: draft.mossImage?.platoTextEncoder)
       let bytes = try JSONSerialization.data(withJSONObject: result)
       let image = try await Task.detached(priority: .userInitiated) {
         guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw StudioError.invalid("Invalid MOSS result.") }
-        return try NativeMOSSImageResult.image(value, output: output, requestID: prepared.requestID,
+        let original = try NativeMOSSImageResult.image(value, output: output, requestID: prepared.requestID,
           fingerprint: prepared.fingerprint, seed: prepared.seed, width: draft.width, height: draft.height)
+        return try take.publish(original, width: draft.width, height: draft.height, result: bytes)
       }.value
       preparedMOSSImage = nil
       guard documentSessionID == prepared.sessionID else { notice = "MOSS image saved at \(image.path). The destination movie changed."; return }

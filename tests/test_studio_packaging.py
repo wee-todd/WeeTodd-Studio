@@ -135,6 +135,7 @@ def source(tmp_path):
     shutil.copy2(SCRIPTS / "preflight_python_environment.py", tmp_path / "scripts")
     (tmp_path / "studio/runtime/requirements.lock").write_text("lock fixture")
     (tmp_path / "studio/Resources/AppIcon.icns").write_bytes(b"icon fixture")
+    shutil.copytree(SCRIPTS.parent / "studio/Resources/WebP", tmp_path / "studio/Resources/WebP")
     return tmp_path
 
 
@@ -148,6 +149,7 @@ def test_clean_source_packaging_removes_stale_files(source, monkeypatch):
         info = plistlib.load(stream)
     icon = result / "Contents/Resources" / info["CFBundleIconFile"]
     assert icon.read_bytes() == b"icon fixture"
+    assert "Google" in (result / "Contents/Resources/WebP/Notices.txt").read_text()
     shipped = result / "Contents/Resources/RendererSource"
     assert not (shipped / ".agents").exists()
     probe = subprocess.Popen(

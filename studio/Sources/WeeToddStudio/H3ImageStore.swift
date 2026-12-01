@@ -65,16 +65,17 @@ struct PreparedH3Image {
       fields["expected_fingerprint"] = prepared.fingerprint; root["still_image"] = fields
       let request = prepared.directory.appendingPathComponent("render.json")
       try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]).write(to: request, options: .atomic)
-      let output = dataDirectory.appendingPathComponent("Generated Images/" + UUID().uuidString)
-      try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+      let take = try GeneratedStillTake(directory: dataDirectory.appendingPathComponent("Generated Images/" + UUID().uuidString))
+      let output = take.worker
       let result = try await bridge.invoke("h3-native-render", runtime: runtime,
         payload: ["recipePath": request.path], output: output)
       let bytes = try JSONSerialization.data(withJSONObject: result)
       let image = try await Task.detached(priority: .userInitiated) {
         let value = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
-        return try NativeH3ImageResult.image(result: value, output: output,
+        let original = try NativeH3ImageResult.image(result: value, output: output,
           fingerprint: prepared.fingerprint, requestID: prepared.requestID, seed: prepared.seed,
           width: draft.width, height: draft.height)
+        return try take.publish(original, width: draft.width, height: draft.height, result: bytes)
       }.value
       preparedH3Image = nil
       guard documentSessionID == prepared.sessionID else {

@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ImageGenerationEditor: View {
+  @AppStorage(GeneratedStillFormat.preference) private var stillFormat = GeneratedStillFormat.quality100
   @State private var generationDetails: MediaAsset?
   @EnvironmentObject var store: StudioStore
   var onClose: (() -> Void)? = nil
@@ -46,6 +47,9 @@ struct ImageGenerationEditor: View {
         Spacer()
         if !isMOSSImage { Button(moodboardVisible ? "Hide mood board" : "Mood board (\(draft?.moodboard.count ?? 0))") { moodboardVisible.toggle() } }
         Menu("Tools") {
+        Picker("Save generated stills as", selection: $stillFormat) {
+          ForEach(GeneratedStillFormat.allCases, id: \.self) { Text($0.label).tag($0) }
+        }.disabled(store.bridge.busy || store.preparingImageRequest)
         Button("Prompt Assistant…") {
           if let draft { assistant = PromptAssistantContext(projectID: store.project.id, image: draft, documentSessionID: store.documentSessionID) }
         }.disabled(store.bridge.busy || draft?.hasManagedCharacterPrompt == true)

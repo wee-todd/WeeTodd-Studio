@@ -73,18 +73,23 @@ import StudioCore
     let inputAssetIDs = allAssets.filter { inputPaths.contains($0.path) }.map { $0.id.uuidString }
     let referenceKey = beginImageAttempt(draft)
     do {
-      let output = Self.supportDirectory.appendingPathComponent("Generated Images/\(UUID().uuidString)")
-      try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+      let output = dataDirectory.appendingPathComponent("Generated Images/\(UUID().uuidString)")
       var payload = try await imagePayload(draft, connection: connection)
       guard documentSessionID == documentSession, imageDraft == draft else { return }
       if draft.executionProvider == .nativeMLX { payload["expectedFingerprint"] = imageEstimate?["fingerprint"] }
       payload["name"] = draft.name; payload["scope"] = draft.destination.scope.rawValue
       payload["project"] = try project.generationInputProject.object()
       if let owner = draft.destination.owner { payload["owner"] = owner.uuidString }
-      let result = try await bridge.invoke(draft.executionProvider == .nativeMLX ? "image-generate" : "dt-generate-image", runtime: runtime, payload: payload, output: output)
-      guard let value = result["asset"] as? [String: Any], let path = value["path"] as? String else {
+      let take = try GeneratedStillTake(directory: output)
+      let result = try await bridge.invoke(draft.executionProvider == .nativeMLX ? "image-generate" : "dt-generate-image", runtime: runtime, payload: payload, output: take.worker)
+      guard let value = result["asset"] as? [String: Any], let raw = value["path"] as? String,
+        let width = value["width"] as? Int, let height = value["height"] as? Int else {
         throw StudioError.invalid("The image engine did not return a saved image.")
       }
+      let bytes = try JSONSerialization.data(withJSONObject: result)
+      let path = try await Task.detached(priority: .userInitiated) {
+        try take.publish(URL(fileURLWithPath: raw), width: width, height: height, result: bytes).path
+      }.value
       guard documentSession == documentSessionID else {
         notice = "Generated image saved at \(path). The destination movie changed."; return
       }

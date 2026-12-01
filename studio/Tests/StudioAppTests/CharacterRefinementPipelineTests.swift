@@ -31,7 +31,7 @@ import XCTest
       detectorVersion: "test", candidates: panels, status: .detected, diagnostics: [])
 
     struct PrepareCall { let source: String; let rect: [String: Int]; let scale: Int }
-    struct GenerationCall { let width: Int; let height: Int; let loras: [String]; let weights: [Double]; let inputs: [String]; let outputPath: String }
+    struct GenerationCall { let width: Int; let height: Int; let loras: [String]; let weights: [Double]; let inputs: [String]; let fingerprint: String }
     var prepareCalls: [PrepareCall] = []
     var generationCalls: [GenerationCall] = []
     var estimates = 0
@@ -65,9 +65,9 @@ import XCTest
         let inputs = (request["inputs"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
         generationSerial += 1
         let directory = try XCTUnwrap(output)
-        let path = try self.artifact(directory.appendingPathComponent("generated.png"), contents: "generation-\(generationSerial)")
+        let path = try generatedPNG(in: directory, width: width, height: height, tint: UInt8(generationSerial))
         generationCalls.append(.init(width: width, height: height, loras: loras, weights: weights, inputs: inputs,
-          outputPath: path.path))
+          fingerprint: "generation-\(generationSerial)"))
         return ["asset": ["path": path.path, "width": width, "height": height],
           "fingerprint": "generation-\(generationSerial)", "normalizedRequest": request]
       case "character-reassemble":
@@ -144,7 +144,8 @@ import XCTest
       XCTAssertEqual(bfs.height, Self.ceil64(rects[index].height))
       XCTAssertEqual(bfs.loras, ["bfs-head-rank64"])
       XCTAssertEqual(bfs.inputs.count, 2)
-      XCTAssertEqual(detailPrepare.source, bfs.outputPath)
+      let savedBFS = try XCTUnwrap(controller.document.candidates.first { $0.generation?.requestFingerprint == bfs.fingerprint })
+      XCTAssertEqual(detailPrepare.source, savedBFS.path)
       XCTAssertEqual(detailPrepare.rect, ["x": 0, "y": 0, "width": rects[index].width, "height": rects[index].height])
       XCTAssertEqual(detailPrepare.scale, 2)
       XCTAssertEqual(detail.width, Self.ceil64(rects[index].width * 2))

@@ -82,11 +82,17 @@ import StudioCore
       throw StudioError.invalid((estimate["issues"] as? [String])?.joined(separator: "\n") ?? "Draw Things preflight did not allow this image request.")
     }
     try checkCancellation()
+    let take = try GeneratedStillTake(directory: output)
     document.pipeline.record(key: stageKey, inputDigest: digest, state: .submitted, recoveryDirectory: output.path, draft: draft); save()
     payload["name"] = draft.name
     do {
-      let result = try await bridge.invoke("dt-generate-image", runtime: store.runtime, payload: payload, output: output)
-      guard let value = result["asset"] as? [String: Any], let path = value["path"] as? String else { throw StudioError.invalid("Draw Things returned no saved image.") }
+      let result = try await bridge.invoke("dt-generate-image", runtime: store.runtime, payload: payload, output: take.worker)
+      guard let value = result["asset"] as? [String: Any], let raw = value["path"] as? String,
+        let width = value["width"] as? Int, let height = value["height"] as? Int else { throw StudioError.invalid("Draw Things returned no saved image.") }
+      let bytes = try JSONSerialization.data(withJSONObject: result)
+      let path = try await Task.detached {
+        try take.publish(URL(fileURLWithPath: raw), width: width, height: height, result: bytes).path
+      }.value
       let hash = try await Task.detached { try CharacterArtifactHash.file(path) }.value
       var asset = MediaAsset(name: draft.name, kind: .image, path: path, scope: .global)
       asset.width = value["width"] as? Int ?? draft.width; asset.height = value["height"] as? Int ?? draft.height
