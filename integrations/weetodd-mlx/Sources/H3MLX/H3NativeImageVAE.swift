@@ -48,9 +48,8 @@ public enum H3NativeImageVAE {
   /// Decode normalized H3 latents of shape [1, 1, H/16, W/16, 24] on Metal.
   public static func decode(latent: MLXArray, checkpoint: URL) throws -> MLXArray {
     guard latent.ndim == 5, latent.shape[0] == 1, latent.shape[1] == 1,
-      (2...512).contains(latent.shape[2]), (2...512).contains(latent.shape[3]),
-      latent.shape[4] == channels, latent.dtype.isFloatingPoint,
-      latent.shape[2] * latent.shape[3] * patchSize * patchSize <= 20_000_000 else {
+      (2...(H3Geometry.maximumImageSide / patchSize)).contains(latent.shape[2]), (2...(H3Geometry.maximumImageSide / patchSize)).contains(latent.shape[3]),
+      latent.shape[4] == channels, latent.dtype.isFloatingPoint else {
       throw H3CheckpointError.invalid("MiniMax-H3-Image VAE requires a single channels-last image latent.")
     }
     try Task.checkCancellation()

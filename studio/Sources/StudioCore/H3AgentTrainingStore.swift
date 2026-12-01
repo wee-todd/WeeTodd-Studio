@@ -43,7 +43,7 @@ public struct H3AgentTrainingStore {
       return .init(role: role, content: turn.content)
     }
     let id = UUID()
-    try save(.init(id: id, created: Date(), system: H3DirectorPrompt.system(referenceCount: referenceCount),
+    try save(.init(id: id, created: Date(), system: H3DirectorPrompt.system(referenceCount: referenceCount, userRequest: turns.last?.content ?? ""),
       history: H3DirectorPrompt.history(turns), prediction: .init(action: result.prompt == nil ? .reply : .render,
         message: result.message, prompt: result.prompt), reviewed: nil))
     return id

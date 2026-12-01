@@ -78,6 +78,7 @@ enum H3ImageWorker {
       configuration["conditioningModelSHA256"] = components["plato_model_sha256"]
       configuration["conditioningKeySHA256"] = components["plato_key_sha256"]
       configuration["conditioningRows"] = admission.textRows
+      if let bytes = admission.estimatedWorkingSetBytes { configuration["estimatedWorkingSetBytes"] = bytes }
       configuration["referenceCount"] = image.referenceURLs.count
       configuration["referenceCanvases"] = admission.referenceCanvases
       configuration["visionCanvases"] = admission.visionCanvases

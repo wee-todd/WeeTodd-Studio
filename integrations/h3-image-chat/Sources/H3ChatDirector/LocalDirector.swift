@@ -31,10 +31,10 @@ package enum LocalDirector {
         }
         let history = H3DirectorPrompt.history(request.messages)
         let turns: [[String: any Sendable]] = history.map { ["role": $0.role.rawValue, "content": $0.content] }
-        func inputTokens(system: String, caption: Bool = false) throws -> [Int] {
+        func inputTokens(system: String, caption: Bool = false, detail: H3DirectorPrompt.CaptionDetail = .standard, composition: String? = nil) throws -> [Int] {
             var content = turns
             if caption, let last = history.last, !content.isEmpty {
-                content[content.count - 1]["content"] = H3DirectorPrompt.captionRequest(last.content, referenceCount: request.referenceCount)
+                content[content.count - 1]["content"] = H3DirectorPrompt.captionRequest(last.content, referenceCount: request.referenceCount, detail: detail, composition: composition)
             }
             let messages: [[String: any Sendable]] = [["role": "system", "content": system]] + content
             let tokens = try tokenizer.applyChatTemplate(
@@ -44,17 +44,27 @@ package enum LocalDirector {
             }
             return tokens
         }
-        let directorTokens = try inputTokens(system: H3DirectorPrompt.system(referenceCount: request.referenceCount))
+        let brief = request.messages.last?.content ?? ""
+        let instructions = H3DirectorPrompt.system(referenceCount: request.referenceCount, userRequest: brief)
+        let directorTokens = try inputTokens(system: instructions)
         let context = try await LLMModelFactory.shared.load(from: directory, using: PreparedTokenizer(tokenizer: tokenizer))
         var issue = "The response reached the token limit."
         var declaredActions: [Bool] = []
+        var validatedRender: DirectorResponse?
+        var developmentTokens: [Int]?
         for attempt in 0..<3 {
-            let captionOnly = attempt == 2
-            if captionOnly, declaredActions != [true, true] { break }
-            let tokens = captionOnly
-                ? try inputTokens(system: H3DirectorPrompt.captionSystem(referenceCount: request.referenceCount), caption: true)
-                : directorTokens
-            let parameters = GenerateParameters(maxTokens: 512, temperature: attempt == 1 ? 0.35 : 0,
+            let captionOnly = validatedRender != nil || attempt == 2
+            if captionOnly, validatedRender == nil, declaredActions != [true, true] { break }
+            let detail = H3DirectorPrompt.captionDetail(brief: brief, proposal: validatedRender?.prompt ?? "", referenceCount: request.referenceCount)
+            let tokens: [Int]
+            if captionOnly {
+                tokens = try developmentTokens ?? inputTokens(system: H3DirectorPrompt.captionSystem(referenceCount: request.referenceCount, detail: detail), caption: true, detail: detail)
+            } else if attempt == 1 {
+                tokens = try inputTokens(system: instructions + "\nFinish the request in this turn. Select the appropriate action and include its complete answer or image description.")
+            } else {
+                tokens = directorTokens
+            }
+            let parameters = GenerateParameters(maxTokens: 512, temperature: attempt == 1 && !captionOnly ? 0.35 : 0,
                 prefill: .init(stepSize: 128), seed: 0)
             let cache = try context.model.newCache(parameters: parameters)
             event?("generation_start")
@@ -81,9 +91,21 @@ package enum LocalDirector {
                 }
             }
             if proposal == nil, captionOnly {
-                proposal = try DirectorResponse.groundedRender(request, declaredActions: declaredActions)
+                proposal = try validatedRender ?? DirectorResponse.groundedRender(request, declaredActions: declaredActions)
             }
             guard let result = proposal else { continue }
+            if !captionOnly, let prompt = result.prompt {
+                let scope = H3DirectorPrompt.captionDetail(brief: brief, proposal: prompt, referenceCount: request.referenceCount)
+                if scope != .standard,
+                   let next = try? inputTokens(system: H3DirectorPrompt.captionSystem(referenceCount: request.referenceCount, detail: scope),
+                                               caption: true, detail: scope, composition: prompt) {
+                    // Keep the validated result if a second input or output exceeds its limit.
+                    // Each pass reuses the model and ends the lifetime of its own cache.
+                    validatedRender = result
+                    developmentTokens = next
+                    continue
+                }
+            }
             if let retentionProbe {
                 Stream.defaultStream(.gpu).synchronize()
                 Memory.clearCache()

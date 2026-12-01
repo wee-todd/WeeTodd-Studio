@@ -44,7 +44,7 @@ public enum H3FinalLayer {
     lora: (any H3LoRAApplying)? = nil, loraInput: MLXArray? = nil,
     observe: (String, MLXArray) throws -> Void) throws -> Output {
     guard input.ndim == 3, input.shape[0] == 1,
-      [40_000,64_000,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(input.shape[1]), input.shape[2] == 5376,
+      [40_000,64_000,H3Geometry.maximumImagePackedRows,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(input.shape[1]), input.shape[2] == 5376,
       input.dtype == residualPrecision.dtype, timeEmbeddings.ndim == 2,
       (1...128).contains(timeEmbeddings.shape[0]),
       [8, 64, 2688].contains(timeEmbeddings.shape[1]),
@@ -102,6 +102,35 @@ public enum H3FinalLayer {
       target: "diffusion_model.final_layer.adaln_proj.linear", reorderQKV: false) ?? baseModulation
     eval(modulation)
     try observe("modulation", modulation)
+    if layout.isNativeImage {
+      guard let imageSigma, let imageNextSigma, !videos.isEmpty, audios.isEmpty else {
+        throw H3CheckpointError.invalid("Image PDD heads require the active sigma interval and zero audio rows.")
+      }
+      let bank = try read("video_out.weight", shape: [576,5376], dtype: "F32").reshaped([6,96,5376])
+      let biases = try read("video_out.bias", shape: [576], dtype: "F32").reshaped([6,96])
+      let head = try H3ImagePDDHead.combine(weight: bank, bias: biases,
+        sigmas: H3ImageLCMSampler.pddSigmas, sigma: imageSigma, nextSigma: imageNextSigma)
+      let normWeight = try read("norm.weight", shape: [5376], dtype: "BF16")
+      // Limit the FP32 residual promotion and gathered scale/shift to one row window.
+      var parts: [MLXArray] = []
+      for start in stride(from: 0, to: videos.count, by: 8192) {
+        try Task.checkCancellation()
+        let selected = videoIndices[start..<min(start + 8192, videos.count)]
+        let times = take(timestepIndices, selected, axis: 0)
+        let normalized = modulatedNormalization(input: take(input, selected, axis: 1), normWeight: normWeight,
+          shift: take(modulation[0..., 0..<5376], times, axis: 0),
+          scale: take(modulation[0..., 5376..<10752], times, axis: 0))
+        let part = addMM(head.bias, normalized.asType(.float32), head.weight.T)
+        eval(part)
+        parts.append(part)
+      }
+      let video = concatenated(parts, axis: 1)
+      let audio = MLXArray.zeros([1,0,32], dtype: .float32)
+      eval(video)
+      try file.checkUnchanged(at: tensorURL)
+      try Task.checkCancellation()
+      return Output(video:video,audio:audio)
+    }
     let shift = take(modulation[0..<timeEmbeddings.shape[0], 0..<5376],
       timestepIndices, axis: 0)
     let scale = take(modulation[0..<timeEmbeddings.shape[0], 5376..<10752],
@@ -118,22 +147,6 @@ public enum H3FinalLayer {
       let projected = addMM(bias, normalized.asType(.float32), weight.T)
       eval(projected)
       return projected
-    }
-    if layout.isNativeImage {
-      guard let imageSigma, let imageNextSigma, audios.isEmpty else {
-        throw H3CheckpointError.invalid("Image PDD heads require the active sigma interval and zero audio rows.")
-      }
-      let bank = try read("video_out.weight", shape: [576,5376], dtype: "F32").reshaped([6,96,5376])
-      let biases = try read("video_out.bias", shape: [576], dtype: "F32").reshaped([6,96])
-      let head = try H3ImagePDDHead.combine(weight: bank, bias: biases,
-        sigmas: H3ImageLCMSampler.pddSigmas, sigma: imageSigma, nextSigma: imageNextSigma)
-      let selected = take(normalized,videoIndices,axis:1).asType(.float32)
-      let video = addMM(head.bias, selected, head.weight.T)
-      let audio = MLXArray.zeros([1,0,32], dtype: .float32)
-      eval(video)
-      try file.checkUnchanged(at: tensorURL)
-      try Task.checkCancellation()
-      return Output(video:video,audio:audio)
     }
     let video = try outputHead("video_out", rows: 96)
     let audio = try outputHead("audio_out", rows: 32)

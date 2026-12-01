@@ -12,10 +12,16 @@ public struct H3Geometry: Sendable {
   public static let maximumCanvasPixels = 1376 * 768
   /// Short still windows admit a bounded two-megapixel image without expanding video.
   public static let maximumStillCanvasPixels = 1920 * 1088
-  public static let maximumImageCanvasPixels = 20_000_000
+  public static let maximumImageSide = 16_384
+  public static let maximumImageCanvasPixels = maximumImageSide * maximumImageSide
+  // Full target plus the complete Plato prompt and four independently bounded VAE references.
+  static let maximumImagePackedRows = maximumImageCanvasPixels / 1024
+    + H3QwenRequest.maximumImageTokenRows + 5_000_000 / 1024
 
   public let canvasAdmission: H3CanvasAdmission
-  public var maximumPackedRows: Int { canvasAdmission.maximumPackedRows }
+  public var maximumPackedRows: Int {
+    stillImageMode == .nativeImage ? Self.maximumImagePackedRows : canvasAdmission.maximumPackedRows
+  }
   public let width: Int
   public let height: Int
   public let frames: Int
@@ -57,13 +63,13 @@ public struct H3Geometry: Sendable {
 
   public init(width: Int, height: Int, stillImageMode: H3StillImageMode) throws {
     let native = stillImageMode == .nativeImage
-    let maximumSide = native ? 8192 : 1920
+    let maximumSide = native ? Self.maximumImageSide : 1920
     let maximumPixels = native ? Self.maximumImageCanvasPixels : Self.maximumStillCanvasPixels
     guard (32...maximumSide).contains(width), (32...maximumSide).contains(height),
       width.isMultiple(of: 32), height.isMultiple(of: 32),
       width * height <= maximumPixels else {
       throw H3GeometryError.invalid(native
-        ? "MiniMax-H3-Image requires 32-pixel multiples, sides at most 8192 and at most 20 MP."
+        ? "MiniMax-H3-Image requires 32-pixel multiples, sides at most 16,384 pixels."
         : "H3 stills require 32-pixel multiples, sides at most 1920 and a 1920 × 1088 pixel budget.")
     }
     self.canvasAdmission = .ordinary
@@ -97,6 +103,9 @@ public struct H3Geometry: Sendable {
       let (sum, overflow) = result.addingReportingOverflow(value)
       guard !overflow else { throw H3GeometryError.invalid("H3 packed row count overflows Int.") }
       result = sum
+    }
+    if stillImageMode == .nativeImage, result > maximumPackedRows {
+      throw H3GeometryError.invalid("MiniMax-H3-Image exceeds its target, text and reference row budget.")
     }
     if canvasAdmission != .ordinary { try canvasAdmission.validatePackedRows(result) }
     return result

@@ -64,6 +64,18 @@ public struct H3ReferenceLayout: Sendable {
       images + videos > 0 || references.allSatisfy({ $0.targetFrame != nil }) else {
       throw invalid("Ref2VA reference modality counts or audio-only timing are unsupported.")
     }
+    if geometry.stillImageMode == .nativeImage {
+      guard references.count <= 4, textTags.count <= H3QwenRequest.maximumImageTokenRows else {
+        throw invalid("Native image editing exceeds the four-picture or text-row budget.")
+      }
+      for (index, reference) in references.enumerated() {
+        guard case .image(let h, let w, nil) = reference,
+          (2...128).contains(h), (2...128).contains(w),
+          h * w * 256 <= (index == 0 ? 2_000_000 : 1_000_000) else {
+          throw invalid("Native image reference exceeds its admitted preparation canvas.")
+        }
+      }
+    }
     let targetHeight = geometry.height / 16
     let targetWidth = geometry.width / 16
     let targetGrid = Self.grid(height: targetHeight, width: targetWidth)

@@ -34,7 +34,7 @@ public struct H3NativeImageRequest: Sendable {
       let components = root["components"] as? [String:Any],
       components["task"] as? String == "h3_image",
       let config = root["config"] as? [String:Any],
-      let width = integer(config["width"],32...8192),let height = integer(config["height"],32...8192),
+      let width = integer(config["width"],32...H3Geometry.maximumImageSide),let height = integer(config["height"],32...H3Geometry.maximumImageSide),
       let points = integer(config["steps"],3...7),let seed = integer(config["seed"],0...Int(UInt32.max)) else {
       throw H3CheckpointError.invalid("Invalid MiniMax-H3-Image recipe, dimensions or sampling count.")
     }
@@ -110,6 +110,7 @@ public enum H3NativeImageRunner {
     let references: [H3StillReference]
     let visionGrids: [H3QwenRequest.Grid]
     public var packedRows: Int { packing.count }
+    public let estimatedWorkingSetBytes: Int?
     public var referenceRows: Int {
       if case .edit(let layout,_) = packing { return layout.conditionVideoIndices.count }; return 0
     }
@@ -127,8 +128,8 @@ public enum H3NativeImageRunner {
     var references: [H3StillReference] = [], grids: [H3QwenRequest.Grid] = []
     for (index,picture) in request.pictures.enumerated() {
       try Task.checkCancellation()
-      let reference = try H3StillReferenceMedia.load(path:picture.path,maximumPixels:index == 0 ? 2_000_000 : 1_000_000)
-      let vision = try H3StillReferenceMedia.load(path:picture.path,maximumPixels:1_048_576)
+      let reference = try H3StillReferenceMedia.load(path:picture.path,maximumPixels:index == 0 ? 2_000_000 : 1_000_000, nativeImage: true)
+      let vision = try H3StillReferenceMedia.load(path:picture.path,maximumPixels:1_048_576, nativeImage: true)
       guard reference.sourceSHA256 == picture.sha256,vision.sourceSHA256 == picture.sha256 else {
         throw H3CheckpointError.invalid("An image reference changed after selection. Check settings again.")
       }
@@ -151,16 +152,15 @@ public enum H3NativeImageRunner {
       let layout = try H3ReferenceLayout(geometry:request.geometry,textTags:tokens.tags,references:specs)
       packing = .edit(layout,try H3ReferenceRowSchedule(layout:layout,video:schedule,audio:schedule))
     }
-    guard packing.count <= 40_000 else {
-      throw H3CheckpointError.invalid("Output, reference and text tokens exceed the 40,000-row native image budget. Use fewer or smaller reference images.")
-    }
+    let memory = try H3ImageMemoryPlan.checkDevice(rows: packing.count, geometry: request.geometry)
     try Task.checkCancellation()
-    return Admission(request:request,textTags:tokens.tags,verifiedPlato:verified,packing:packing,references:references,visionGrids:grids)
+    return Admission(request:request,textTags:tokens.tags,verifiedPlato:verified,packing:packing,references:references,visionGrids:grids,estimatedWorkingSetBytes:memory?.estimatedBytes)
   }
 
   public static func sample(_ admission: Admission,
     progress: (String,Int,Int) -> Void = { _,_,_ in }) throws -> H3SampledLatents {
     let request = admission.request
+    try H3ImageMemoryPlan.checkDevice(rows: admission.packedRows, geometry: request.geometry)
     defer { Stream.gpu.synchronize();Memory.clearCache() }
     let conditioned = try admission.verifiedPlato.decode()
     progress("plato_conditioning_loaded",1,1)

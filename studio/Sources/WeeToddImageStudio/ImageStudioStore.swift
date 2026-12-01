@@ -9,7 +9,7 @@ struct RecentImageProject: Identifiable {
 }
 
 @MainActor final class ImageStudioStore: ObservableObject {
-  typealias Runner = ([H3ImageAgentTurn], [URL], Int, Int, UInt64, URL, URL,
+  typealias Runner = ([H3ImageAgentTurn], [URL], Int, Int, UInt64, URL, URL, H3ImageResolutionMode,
     @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult
 
   @Published private(set) var project: ImageProject?
@@ -17,6 +17,7 @@ struct RecentImageProject: Identifiable {
   @Published private(set) var recent: [RecentImageProject] = []
   @Published private(set) var modelRoot: URL?
   @Published private(set) var missingModels: [String] = []
+  @Published private(set) var runningChatID: UUID?
   @Published private(set) var runningFolder: URL?
   @Published private(set) var progress = ""
   @Published private(set) var importing = false
@@ -48,7 +49,6 @@ struct RecentImageProject: Identifiable {
       modelRoot = candidates.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("WeeTodd/H3").path) }
         ?? candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
-    checkModels()
     let paths = defaults.stringArray(forKey: "imageProjects") ?? []
     let titles = defaults.dictionary(forKey: "imageProjectTitles") as? [String: String] ?? [:]
     recent = paths.map { RecentImageProject(folder: URL(fileURLWithPath: $0, isDirectory: true), title: titles[$0] ?? URL(fileURLWithPath: $0).lastPathComponent) }
@@ -62,7 +62,12 @@ struct RecentImageProject: Identifiable {
     checkModels()
   }
 
-  func checkModels() { missingModels = modelRoot.map { H3ImageAgentModelPaths(root: $0).missingFiles } ?? [] }
+  func checkModels() {
+    let canvas = project?.draft.canvas ?? .square
+    missingModels = modelRoot.map {
+      H3ImageAgentModelPaths(root: $0).missingFiles(mode: canvas.mode, width: canvas.width, height: canvas.height)
+    } ?? []
+  }
 
   func create(title: String) {
     do {
@@ -83,11 +88,13 @@ struct RecentImageProject: Identifiable {
       let destination = url.standardizedFileURL.resolvingSymlinksInPath()
       var document = try ImageProject.read(destination)
       var recovered = false
-      for i in document.exchanges.indices where document.exchanges[i].state == .running &&
-        !(runningFolder == destination && document.exchanges[i].id == activeID) {
-        document.exchanges[i].state = .interrupted
-        document.exchanges[i].issue = "Image Studio closed before this turn finished. Restore the request to try again."
-        recovered = true
+      for c in document.chats.indices {
+        for i in document.chats[c].exchanges.indices where document.chats[c].exchanges[i].state == .running &&
+          !(runningFolder == destination && document.chats[c].exchanges[i].id == activeID) {
+          document.chats[c].exchanges[i].state = .interrupted
+          document.chats[c].exchanges[i].issue = "Image Studio closed before this turn finished. Restore the request to try again."
+          recovered = true
+        }
       }
       if recovered { try document.write(destination) }
       select(document, folder: destination)
@@ -96,16 +103,56 @@ struct RecentImageProject: Identifiable {
 
   private func select(_ document: ImageProject, folder: URL) {
     self.folder = folder; project = document
+    checkModels()
     previewID = document.exchanges.last(where: { $0.imagePath != nil })?.id
     recent.removeAll { $0.folder == folder }
     recent.insert(RecentImageProject(folder: folder, title: document.title), at: 0)
+    saveRecent()
+  }
+
+  private func saveRecent() {
     defaults.set(recent.map(\.folder.path), forKey: "imageProjects")
     defaults.set(Dictionary(uniqueKeysWithValues: recent.map { ($0.folder.path, $0.title) }), forKey: "imageProjectTitles")
   }
 
-  func editDraft(_ change: (inout ImageDraft) -> Void) {
-    guard project != nil else { return }
+  func rename(projectID: UUID, to name: String) throws {
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else { throw ProjectIssue("Enter a project name.") }
+    guard let folder, project?.id == projectID else { throw ProjectIssue("Select the project you want to rename.") }
+    try update(folder: folder, projectID: projectID) { $0.title = title }
+    if let index = recent.firstIndex(where: { $0.folder == folder }) {
+      recent[index] = RecentImageProject(folder: folder, title: title)
+      saveRecent()
+    }
+  }
+
+  func newChat() {
+    switchChat(to: ImageChat(id: UUID()), creating: true)
+  }
+
+  func openChat(_ id: UUID) {
+    guard let project, project.selectedChatID != id, let chat = project.chats.first(where: { $0.id == id }) else { return }
+    switchChat(to: chat, creating: false)
+  }
+
+  private func switchChat(to chat: ImageChat, creating: Bool) {
+    guard let folder, let project else { return }
+    do {
+      try flushDraft()
+      try update(folder: folder, projectID: project.id) { document in
+        if creating { document.chats.append(chat) }
+        document.selectedChatID = chat.id
+      }
+      checkModels()
+      previewID = chat.exchanges.last(where: { $0.imagePath != nil })?.id
+    } catch { notice = error.localizedDescription }
+  }
+
+  func editDraft(in chatID: UUID? = nil, _ change: (inout ImageDraft) -> Void) {
+    guard let selected = project?.selectedChatID, chatID == nil || chatID == selected else { return }
+    let previousCanvas = project!.draft.canvas
     change(&project!.draft)
+    if previousCanvas != project!.draft.canvas { checkModels() }
     draftSave?.cancel()
     draftSave = Task {
       do { try await Task.sleep(nanoseconds: 300_000_000); try flushDraft() }
@@ -137,8 +184,9 @@ struct RecentImageProject: Identifiable {
     do {
       let refs = try await Task.detached(priority: .userInitiated) { try ImageProject.importReferences(files, into: folder) }.value
       try update(folder: folder, projectID: project.id) { document in
-        guard document.draft.references.count + refs.count <= 4 else { throw ProjectIssue("This draft already has four references.") }
-        document.draft.references += refs
+        guard let c = document.chats.firstIndex(where: { $0.id == project.selectedChatID }) else { throw ProjectIssue("The original chat is missing.") }
+        guard document.chats[c].draft.references.count + refs.count <= 4 else { throw ProjectIssue("This draft already has four references.") }
+        document.chats[c].draft.references += refs
       }
     } catch { notice = error.localizedDescription }
   }
@@ -157,8 +205,8 @@ struct RecentImageProject: Identifiable {
     }
   }
 
-  func send() {
-    guard let project, let folder, !busy, !importing else { return }
+  func send(in chatID: UUID? = nil) {
+    guard let project, let folder, chatID == nil || chatID == project.selectedChatID, !busy, !importing else { return }
     let draft = project.draft, input = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !input.isEmpty else { return }
     guard let modelRoot else { notice = "Choose your local ai-models folder in Model Library."; return }
@@ -167,7 +215,7 @@ struct RecentImageProject: Identifiable {
       canvas: draft.canvas, seed: draft.fixedSeed ?? .random(in: .min ... .max))
     let messages = project.history + [H3ImageAgentTurn(role: "user", content: exchange.userContent)]
     let request = ImageTurnRequest(messages: messages, references: draft.references,
-      width: draft.canvas.size.width, height: draft.canvas.size.height, seed: exchange.seed, modelRoot: modelRoot)
+      width: draft.canvas.size.width, height: draft.canvas.size.height, seed: exchange.seed, modelRoot: modelRoot, resolutionMode: exchange.canvas.mode)
     do {
       let references = try draft.references.map { try ImageProject.file($0.path, in: folder) }
       for ref in references where !FileManager.default.isReadableFile(atPath: ref.path) {
@@ -179,15 +227,15 @@ struct RecentImageProject: Identifiable {
       try update(folder: folder, projectID: project.id) { document in
         document.exchanges.append(exchange); document.draft.text = ""
       }
-      activeID = exchange.id; runningFolder = folder; progress = "Starting H3…"
+      activeID = exchange.id; runningChatID = project.selectedChatID; runningFolder = folder; progress = "Starting H3…"
       let recordingTicket = recording ? recordingSession : nil
       let output = take.appendingPathComponent("Output", isDirectory: true)
       job = Task { [self] in
-        defer { activeID = nil; runningFolder = nil; job = nil; progress = "" }
+        defer { activeID = nil; runningChatID = nil; runningFolder = nil; job = nil; progress = "" }
         var finished = exchange
         do {
           try Task.checkCancellation()
-          let result = try await run(messages, references, request.width, request.height, UInt64(request.seed), modelRoot, output) { line in
+          let result = try await run(messages, references, request.width, request.height, UInt64(request.seed), modelRoot, output, exchange.canvas.mode) { line in
             Task { @MainActor in if self.activeID == exchange.id { self.progress = line } }
           }
           if result.imageURL == nil { try Task.checkCancellation() }
@@ -214,10 +262,11 @@ struct RecentImageProject: Identifiable {
         }
         do {
           try update(folder: folder, projectID: project.id) { document in
-            guard let index = document.exchanges.firstIndex(where: { $0.id == exchange.id }) else { throw ProjectIssue("The original turn is missing.") }
-            document.exchanges[index] = finished
+            guard let c = document.chats.firstIndex(where: { $0.id == project.selectedChatID }),
+              let index = document.chats[c].exchanges.firstIndex(where: { $0.id == exchange.id }) else { throw ProjectIssue("The original turn is missing.") }
+            document.chats[c].exchanges[index] = finished
           }
-          if self.folder == folder, finished.imagePath != nil { previewID = finished.id }
+          if self.folder == folder, self.project?.selectedChatID == project.selectedChatID, finished.imagePath != nil { previewID = finished.id }
         } catch { notice = "Couldn’t save this turn. Its files are in \(take.path). " + error.localizedDescription }
       }
     } catch { notice = error.localizedDescription }

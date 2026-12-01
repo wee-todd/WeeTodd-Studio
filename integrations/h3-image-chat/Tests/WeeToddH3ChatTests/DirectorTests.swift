@@ -147,3 +147,99 @@ import Testing
         #expect(throws: ChatError.self) { try DirectorResponse.caption(invalid, request: request) }
     }
 }
+
+@Test func replyMustDeliverThePromisedContent() throws {
+    func reply(_ message: String) throws -> DirectorResponse {
+        try DirectorResponse.parse(H3DirectorPrompt.target(action: .reply, message: message, prompt: nil), referenceCount: 0)
+    }
+    #expect(throws: ChatError.self) { try reply("Here is the corrected visual description:") }
+    #expect(throws: ChatError.self) { try reply("Here’s the revised prompt:") }
+    #expect(try reply("Here is the revised prompt: A copper bowl on a stone shelf.").action == .reply)
+    #expect(try reply("Should the bowl sit above the shelf or underneath it?").action == .reply)
+    #expect(try reply("The delimiter is a colon:").action == .reply)
+}
+
+@Test func duplicatedRenderDescriptionsStayInThePromptField() throws {
+    let scene = "A rainy harbor seen from the quay. A green ferry is tied to a bollard, its deck lights reflected in the water."
+    let wire = try H3DirectorPrompt.target(action: .render, message: scene, prompt: scene)
+    let output = try DirectorResponse.parse(wire, referenceCount: 0)
+    #expect(output.prompt == scene)
+    #expect(output.message.count < scene.count)
+    let original = H3DirectorTurn(role: .user, content: "A ferry on a rainy night.")
+    let proposal = H3DirectorTurn(role: .assistant, content: wire)
+    let followUp = H3DirectorTurn(role: .user, content: "Keep the green ferry and bring it closer.")
+    let history = H3DirectorPrompt.history([original, proposal, followUp])
+    let archived = try DirectorResponse.parse(history[1].content, referenceCount: 0)
+    #expect(archived.prompt == scene)
+    #expect(history[1].content.components(separatedBy: scene).count == 2)
+    #expect(history.first == original)
+    #expect(history.last == followUp)
+}
+
+@Test func explicitlyRestatedImageBriefUsesTheUserSource() throws {
+    let original = H3DirectorTurn(role: .user, content: "Photograph a ceramic bowl on the highest shelf.")
+    let proposal = try H3DirectorPrompt.target(action: .render, message: "Ready.",
+        prompt: "A ceramic bowl tucked underneath the shelf.")
+    let previous = H3DirectorTurn(role: .assistant, content: proposal)
+    let restatement = H3DirectorTurn(role: .user, content: "I asked for the highest shelf.")
+    let corrected = H3DirectorPrompt.history([original, previous, restatement])
+    #expect(corrected.first == original)
+    #expect(corrected.last == restatement)
+    #expect(!corrected.contains { $0.content.contains("underneath the shelf") })
+
+    for ordinary in ["Use the same bowl but make it blue.", "I asked for a bowl. Why did you place it there?",
+                     "I meant the other one in your image."] {
+        #expect(H3DirectorPrompt.history([original, previous, .init(role: .user, content: ordinary)])[1] == previous)
+    }
+}
+
+@Test func completedReplyCanRecoverAMissingObjectTerminator() throws {
+    let draft = try H3DirectorPrompt.target(action: .reply, message: "Draft: A bowl marked \"OPEN\" on its inner rim.", prompt: nil)
+    #expect(try DirectorResponse.parse(String(draft.dropLast()), referenceCount: 0).message.contains("\"OPEN\""))
+    for invalid in [String(draft.dropLast(2)), String(draft.dropLast()) + ",", draft + ", " + draft,
+                    #"{"action":"render","message":"Painting.","prompt":"A ceramic bowl.""#,
+                    #"{"action":"reply","message":"Here is the corrected prompt:""#] {
+        #expect(throws: (any Error).self) { try DirectorResponse.parse(invalid, referenceCount: 0) }
+    }
+}
+
+@Test func imageCaptionDevelopmentRespectsTheRequestedScope() {
+    #expect(H3DirectorPrompt.captionDetail(brief: "A 35 mm candid of the station.", proposal: "", referenceCount: 0) == .scene)
+    #expect(H3DirectorPrompt.captionDetail(brief: "I meant the other side.", proposal: "A cinematic still beside a window.", referenceCount: 0) == .scene)
+    #expect(H3DirectorPrompt.captionDetail(brief: "Compose the figure, coat and room.", proposal: "", referenceCount: 3) == .scene)
+    #expect(H3DirectorPrompt.captionDetail(brief: "Only change the glass color.", proposal: "A photograph.", referenceCount: 2) == .compact)
+    #expect(H3DirectorPrompt.captionDetail(brief: "A flat logo, keep the prompt short.", proposal: "", referenceCount: 0) == .compact)
+    #expect(H3DirectorPrompt.captionDetail(brief: "An etched print of mountains.", proposal: "", referenceCount: 0) == .standard)
+}
+
+@Test func enhancedScenePreservesSuppliedCameraSettings() throws {
+    let brief = "A portrait in bright snow, taken with a 35 mm lens at f/2.8."
+    let request = ChatRequest(donorDirectory: "/models/qwen", messages: [.init(role: .user, content: brief)], referenceCount: 0)
+    let faithful = "A portrait in bright snow, framed through a 35mm lens at f/2.8. The grass shows through a small shadow in the foreground."
+    #expect(try DirectorResponse.caption(faithful, request: request).prompt == faithful)
+    #expect(throws: ChatError.self) {
+        try DirectorResponse.caption(faithful.replacingOccurrences(of: "35mm lens at f/2.8", with: "85mm telephoto lens"), request: request)
+    }
+}
+
+@Test func developedReferenceCaptionRetainsExplicitRoleAndNamedSourceDetails() throws {
+    let brief = "Use <Picture 1> as the character reference. Keep their distinguishing features, including wire glasses, black fringe, and a copper earring."
+    let request = ChatRequest(donorDirectory: "/models/qwen", messages: [.init(role: .user, content: brief)], referenceCount: 1)
+    let caption = "The person in wire glasses looks across the bridge. Soft light falls across their black fringe."
+    let output = try #require(DirectorResponse.caption(caption, request: request).prompt)
+    #expect(output.contains("Use <Picture 1> as the character reference."))
+    #expect(output.contains("a copper earring"))
+    #expect(output.components(separatedBy: "black fringe").count == 2)
+    let unrelated = ChatRequest(donorDirectory: "/models/qwen", messages: [.init(role: .user, content: "Photograph a building.")], referenceCount: 1)
+    #expect(throws: ChatError.self) { try DirectorResponse.caption(caption, request: unrelated) }
+}
+
+@Test func explicitMultiPictureRolesDefineEveryTargetSubject() throws {
+    let brief = "Use the glass from <Picture 1> beside the orange bowl from <Picture 2>."
+    let request = ChatRequest(donorDirectory: "/models/qwen", messages: [.init(role: .user, content: brief)], referenceCount: 2)
+    let caption = "The target image places the glass from <Picture 1> beside the orange bowl from <Picture 2>. Their edges catch the side light."
+    let result = try #require(DirectorResponse.caption(caption, request: request).prompt)
+    #expect(result.contains("The glass from <Picture 1> is <Subject 1>."))
+    #expect(result.contains("The orange bowl from <Picture 2> is <Subject 2>."))
+    #expect(result.contains("The target image places <Subject 1> beside <Subject 2>."))
+}

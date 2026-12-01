@@ -28,8 +28,10 @@ public enum NativeH3ImageResult {
       URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath() == expected,
       expected.deletingLastPathComponent() == output.standardizedFileURL.resolvingSymlinksInPath(),
       let size = try FileManager.default.attributesOfItem(atPath: expected.path)[.size] as? NSNumber,
-      (1...16 * 1024 * 1024).contains(size.intValue),
-      let source = CGImageSourceCreateWithURL(expected as CFURL, nil), CGImageSourceGetCount(source) == 1,
+      (1...16_384).contains(width), (1...16_384).contains(height),
+      (1...(width * height * 4 + 1024 * 1024)).contains(size.intValue),
+      let source = CGImageSourceCreateWithURL(expected as CFURL, nil), CGImageSourceGetType(source) as String? == "public.png",
+      CGImageSourceGetStatus(source) == .statusComplete, CGImageSourceGetCount(source) == 1,
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == width, image.height == height else {
       throw StudioError.invalid("The H3 worker did not publish a complete PNG at the requested canvas inside its output.")
     }

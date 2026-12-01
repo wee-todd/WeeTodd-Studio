@@ -142,7 +142,7 @@ final class RelayWan {
     }
   }
 
-  func keyframe(_ lowResolution: MLXArray) throws -> MLXArray {
+  func keyframe(_ lowResolution: MLXArray, independentTile: Int? = nil) throws -> MLXArray {
     var normalized = lowResolution.asType(.bfloat16)
     if scale == .x4 { normalized = RelayResampling.bilinearFourTimes(normalized) }
     let factor = scale.wanUnshuffle, channels = 3 * factor * factor
@@ -151,22 +151,24 @@ final class RelayWan {
     let lowFeatures = silu(MLXFast.rmsNorm(lqInput(input), weight: lqNorm1, eps: wanEpsilon))
     let lowTokens = lqOutput(silu(MLXFast.rmsNorm(lqDown(lowFeatures), weight: lqNorm2,
       eps: wanEpsilon)).reshaped([-1, wanWidth]))
-    let rope = RelayRotary(height: height, width: width, time: index, axes: [44, 42, 42])
+    let rope = RelayRotary(height: height, width: width, time: independentTile == nil ? index : 0, axes: [44, 42, 42])
     let shape = [height * 2, width * 2, 48]
-    var latent = MLXRandom.normal(shape, dtype: .float32, key: MLXRandom.key(seed &+ UInt64(index)))
+    var latent = MLXRandom.normal(shape, dtype: .float32, key: MLXRandom.key(seed &+ UInt64(independentTile ?? index)))
     for step in times.indices {
       var x = patch(latent.asType(.bfloat16)).reshaped([-1, wanWidth]) + lowTokens
       let time = times[step]
       for blockIndex in blocks.indices {
         try Task.checkCancellation()
-        var past = history[step][blockIndex]
+        var past = independentTile == nil ? history[step][blockIndex] : []
         let (next, current) = try blocks[blockIndex](x, time: time.blocks, rope: rope,
           cross: cross[blockIndex], past: past, attention: plans[past.count])
         eval(next, current.key, current.value)
         x = next
-        if past.count == 3 { past.removeFirst() }
-        past.append(current)
-        history[step][blockIndex] = past
+        if independentTile == nil {
+          if past.count == 3 { past.removeFirst() }
+          past.append(current)
+          history[step][blockIndex] = past
+        }
       }
       let normalized = MLXFast.layerNorm(x, weight: nil, bias: nil, eps: wanEpsilon)
         * (1 + time.head[1]) + time.head[0]
@@ -175,7 +177,7 @@ final class RelayWan {
       latent = latent + flow * (sigmas[step + 1] - sigmas[step])
       eval(latent)
     }
-    index += 1
+    if independentTile == nil { index += 1 }
     return latent.asType(.bfloat16)
   }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import StudioCore
 
 struct ImageConversation: View {
   @ObservedObject var store: ImageStudioStore
@@ -11,7 +12,7 @@ struct ImageConversation: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline) {
-        Text("Conversation").font(.headline); Spacer()
+        Text(project.selectedChat.title).font(.headline).lineLimit(1); Spacer()
         Label("Local agent", systemImage: "cpu").font(.caption).foregroundStyle(.secondary).help("Qwen3.5-4B chat and H3 image generation")
       }.padding(16)
       Divider()
@@ -69,8 +70,8 @@ struct ImageConversation: View {
       }
       Divider()
       VStack(alignment: .leading, spacing: 8) {
-        if store.busy, store.runningFolder != folder {
-          Text("The agent is working in another project.").font(.caption).foregroundStyle(.secondary)
+        if store.busy, store.runningFolder != folder || store.runningChatID != project.selectedChatID {
+          Text("The agent is working in another chat.").font(.caption).foregroundStyle(.secondary)
         }
         if store.modelRoot == nil {
           Button("Choose a model library to start…") {
@@ -82,15 +83,15 @@ struct ImageConversation: View {
             HStack {
               ReferenceThumbnail(reference: ref, index: i, folder: folder).help(ref.name)
               TextField("Role of photo \(i + 1)…", text: Binding(get: { ref.roleDescription ?? "" }, set: { text in
-                store.editDraft { draft in
+                store.editDraft(in: project.selectedChatID) { draft in
                   if let index = draft.references.firstIndex(where: { $0.id == ref.id }) { draft.references[index].roleDescription = text }
                 }
               })).textFieldStyle(.roundedBorder).controlSize(.small)
               Menu {
                 Text(ref.name)
-                Button("Move earlier") { store.editDraft { $0.references.swapAt(i, i - 1) } }.disabled(i == 0)
-                Button("Move later") { store.editDraft { $0.references.swapAt(i, i + 1) } }.disabled(i + 1 >= project.draft.references.count)
-                Divider(); Button("Remove") { store.editDraft { $0.references.removeAll { $0.id == ref.id } } }
+                Button("Move earlier") { store.editDraft(in: project.selectedChatID) { $0.references.swapAt(i, i - 1) } }.disabled(i == 0)
+                Button("Move later") { store.editDraft(in: project.selectedChatID) { $0.references.swapAt(i, i + 1) } }.disabled(i + 1 >= project.draft.references.count)
+                Divider(); Button("Remove") { store.editDraft(in: project.selectedChatID) { $0.references.removeAll { $0.id == ref.id } } }
               } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Reorder or remove photo \(i + 1)")
             }
@@ -98,8 +99,8 @@ struct ImageConversation: View {
           Text("The chat agent reads these descriptions. H3 reads the photos in order when it generates an image.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        TextField("Message the agent…", text: Binding(get: { project.draft.text }, set: { text in store.editDraft { $0.text = text } }), axis: .vertical)
-          .textFieldStyle(.plain).lineLimit(2...7).focused($composing).font(.body).onSubmit { store.send() }
+        TextField("Message the agent…", text: Binding(get: { project.draft.text }, set: { text in store.editDraft(in: project.selectedChatID) { $0.text = text } }), axis: .vertical)
+          .textFieldStyle(.plain).lineLimit(2...7).focused($composing).font(.body).onSubmit { store.send(in: project.selectedChatID) }
         HStack(spacing: 12) {
           Button { let urls = ImagePanels.images(); Task { await store.attach(urls) } }
             label: { Image(systemName: "paperclip") }.help("Attach reference images (up to four)").accessibilityLabel("Attach reference images")
@@ -107,10 +108,10 @@ struct ImageConversation: View {
           Button { settings.toggle() } label: { Label(project.draft.canvas.label, systemImage: "slider.horizontal.3").font(.caption.monospacedDigit()) }
             .help("Canvas size and seed").popover(isPresented: $settings) { renderSettings }
           Spacer()
-          if store.runningFolder == folder {
+          if store.runningFolder == folder && store.runningChatID == project.selectedChatID {
             Button { store.cancel() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.bordered)
           } else {
-            Button { store.send() } label: { Label("Send", systemImage: "arrow.up") }.buttonStyle(.borderedProminent)
+            Button { store.send(in: project.selectedChatID) } label: { Label("Send", systemImage: "arrow.up") }.buttonStyle(.borderedProminent)
               .keyboardShortcut(.return, modifiers: .command).disabled(store.busy || store.importing || project.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !project.draft.validSeed)
           }
         }.buttonStyle(.borderless)
@@ -121,15 +122,15 @@ struct ImageConversation: View {
   private var renderSettings: some View {
     VStack(alignment: .leading, spacing: 14) {
       Text("Image settings").font(.headline)
-      Picker("Canvas", selection: Binding(get: { project.draft.canvas }, set: { canvas in store.editDraft { $0.canvas = canvas } })) {
-        ForEach(ImageCanvas.allCases) { Text($0.label).tag($0) }
+      ImageCanvasControls(canvas: project.draft.canvas) { canvas in
+        store.editDraft(in: project.selectedChatID) { $0.canvas = canvas }
       }
       HStack {
         Text("Seed")
-        TextField("Random", text: Binding(get: { project.draft.seed }, set: { seed in store.editDraft { $0.seed = seed } }))
+        TextField("Random", text: Binding(get: { project.draft.seed }, set: { seed in store.editDraft(in: project.selectedChatID) { $0.seed = seed } }))
           .textFieldStyle(.roundedBorder).accessibilityLabel("Seed")
       }
       if !project.draft.validSeed { Text("Use a whole number from 0 through 4294967295.").font(.caption).foregroundStyle(.red) }
-    }.padding(16).frame(width: 255)
+    }.padding(16).frame(width: 390)
   }
 }

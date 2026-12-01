@@ -74,7 +74,8 @@ struct ImageTakePreview: View {
         VStack(alignment: .leading, spacing: 10) {
           HStack { Text(turn.canvas.label).font(.caption.monospacedDigit()); Text("·").foregroundStyle(.tertiary)
             Text("Seed \(String(turn.seed))").font(.caption.monospacedDigit()).textSelection(.enabled); Spacer()
-            Button { details = true } label: { Image(systemName: "info.circle") }.buttonStyle(.borderless).accessibilityLabel("Take details") }
+            Button { details = true } label: { Label("Prompt", systemImage: "text.alignleft") }
+              .buttonStyle(.borderless).help("Inspect the prompt sent to H3 and the original request") }
           HStack {
             Menu("Save As…") {
               ForEach(ImageTakeFileFormat.allCases, id: \.self) { format in
@@ -90,11 +91,22 @@ struct ImageTakePreview: View {
         }.padding(12)
         .popover(isPresented: $details) {
           VStack(alignment: .leading, spacing: 12) {
-            Text("Take details").font(.headline)
-            if let prompt = turn.renderPrompt { ScrollView { Text(prompt).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 180) }
+            if let prompt = turn.renderPrompt {
+              HStack {
+                Text("Prompt sent to H3").font(.headline)
+                Spacer()
+                Button("Copy") {
+                  NSPasteboard.general.clearContents()
+                  NSPasteboard.general.setString(prompt, forType: .string)
+                }
+              }
+              ScrollView { Text(prompt).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 280)
+              Divider()
+            }
             Button("Show request in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent(turn.takePath + "/request.json")]) }
             Button("Restore request in chat") { store.restore(turn); details = false }.disabled(store.busy)
-          }.padding(16).frame(width: 310)
+          }.padding(16).frame(width: 370)
         }
       } else {
         VStack(spacing: 10) {

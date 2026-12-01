@@ -11,7 +11,7 @@ from pathlib import Path
 from build_studio_app import prepare_swift_toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 def build(output: Path, identity: str) -> None:
@@ -23,7 +23,7 @@ def build(output: Path, identity: str) -> None:
         "Helpers/Chat": (ROOT / "integrations/h3-image-chat", ["WeeToddH3Chat"]),
         "Helpers/H3": (
             ROOT / "integrations/weetodd-mlx",
-            ["WeeToddH3Encode", "WeeToddH3MLXWorker"],
+            ["WeeToddH3Encode", "WeeToddH3MLXWorker", "WeeToddRelayVSR"],
         ),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -127,7 +127,7 @@ def build(output: Path, identity: str) -> None:
             "CFBundlePackageType": "APPL",
             "CFBundleExecutable": "WeeToddImageStudio",
             "CFBundleShortVersionString": VERSION,
-            "CFBundleVersion": "1",
+            "CFBundleVersion": "2",
             "CFBundleIconFile": "AppIcon",
             "LSMinimumSystemVersion": "14.0",
             "NSHighResolutionCapable": True,

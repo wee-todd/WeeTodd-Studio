@@ -2,20 +2,6 @@ import Foundation
 import ImageIO
 import StudioCore
 
-enum ImageCanvas: String, CaseIterable, Codable, Identifiable {
-  case square, portrait, landscape, largeSquare
-  var id: Self { self }
-  var size: (width: Int, height: Int) {
-    switch self {
-    case .square: return (768, 768)
-    case .portrait: return (576, 1024)
-    case .landscape: return (1024, 576)
-    case .largeSquare: return (1024, 1024)
-    }
-  }
-  var label: String { "\(size.width) × \(size.height)" }
-}
-
 struct ProjectReference: Codable, Identifiable, Equatable {
   let id: UUID
   let name: String
@@ -67,16 +53,68 @@ struct ImageTurnRequest: Codable {
   let height: Int
   let seed: UInt32
   let modelRoot: URL
+  let resolutionMode: H3ImageResolutionMode?
+}
+
+struct ImageChat: Codable, Identifiable {
+  let id: UUID
+  var draft = ImageDraft()
+  var exchanges: [ImageExchange] = []
+
+  var title: String {
+    guard let brief = exchanges.first?.user.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "),
+      !brief.isEmpty else { return "New chat" }
+    return brief.count <= 56 ? brief : String(brief.prefix(55)) + "…"
+  }
 }
 
 struct ImageProject: Codable, Identifiable {
   let version: Int
   let id: UUID
   var title: String
-  var draft = ImageDraft()
-  var exchanges: [ImageExchange] = []
+  var chats: [ImageChat]
+  var selectedChatID: UUID
 
-  init(title: String) { version = 1; id = UUID(); self.title = title }
+  init(title: String) {
+    version = 2; id = UUID(); self.title = title
+    let chat = ImageChat(id: UUID())
+    chats = [chat]; selectedChatID = chat.id
+  }
+
+  private enum CodingKeys: String, CodingKey { case version, id, title, chats, selectedChatID }
+  private enum LegacyKeys: String, CodingKey { case draft, exchanges }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let savedVersion = try c.decode(Int.self, forKey: .version)
+    id = try c.decode(UUID.self, forKey: .id); title = try c.decode(String.self, forKey: .title)
+    version = 2
+    switch savedVersion {
+    case 1:
+      let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+      chats = [ImageChat(id: id, draft: try legacy.decode(ImageDraft.self, forKey: .draft),
+                         exchanges: try legacy.decode([ImageExchange].self, forKey: .exchanges))]
+      selectedChatID = id
+    case 2:
+      chats = try c.decode([ImageChat].self, forKey: .chats)
+      selectedChatID = try c.decode(UUID.self, forKey: .selectedChatID)
+      guard chats.contains(where: { $0.id == selectedChatID }), Set(chats.map(\.id)).count == chats.count else {
+        throw ProjectIssue("This project's chat list is invalid.")
+      }
+    default: throw ProjectIssue("This project requires a different version of Image Studio.")
+    }
+  }
+
+  private var selectedIndex: Int { chats.firstIndex { $0.id == selectedChatID }! }
+  var selectedChat: ImageChat { chats[selectedIndex] }
+  var draft: ImageDraft {
+    get { chats[selectedIndex].draft }
+    set { chats[selectedIndex].draft = newValue }
+  }
+  var exchanges: [ImageExchange] {
+    get { chats[selectedIndex].exchanges }
+    set { chats[selectedIndex].exchanges = newValue }
+  }
 
   var history: [H3ImageAgentTurn] {
     exchanges.flatMap { exchange -> [H3ImageAgentTurn] in
@@ -89,17 +127,17 @@ struct ImageProject: Codable, Identifiable {
   static func read(_ folder: URL) throws -> Self {
     let manifest = try file("project.json", in: folder)
     let project = try JSONDecoder().decode(Self.self, from: Data(contentsOf: manifest))
-    guard project.version == 1 else { throw ProjectIssue("This project requires a different version of Image Studio.") }
-    guard Set(project.exchanges.map(\.id)).count == project.exchanges.count else {
+    let exchanges = project.chats.flatMap(\.exchanges)
+    guard Set(exchanges.map(\.id)).count == exchanges.count else {
       throw ProjectIssue("This project contains duplicate turns.")
     }
-    for references in [project.draft.references] + project.exchanges.map(\.references) {
+    for references in project.chats.map(\.draft.references) + exchanges.map(\.references) {
       guard references.count <= 4, Set(references.map(\.id)).count == references.count else {
         throw ProjectIssue("This project has an invalid reference list.")
       }
       for reference in references { _ = try file(reference.path, in: folder) }
     }
-    for image in project.exchanges.compactMap(\.imagePath) { _ = try file(image, in: folder) }
+    for image in exchanges.compactMap(\.imagePath) { _ = try file(image, in: folder) }
     return project
   }
 

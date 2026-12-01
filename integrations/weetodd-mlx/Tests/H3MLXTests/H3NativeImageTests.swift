@@ -1,11 +1,12 @@
 import Foundation
+import ImageIO
 import MLX
 import XCTest
 @testable import H3MLX
 
 final class H3NativeImageTests: XCTestCase {
   func testImageGeometryHasNoAudioAndAdmitsPublisherCanvases() throws {
-    for (width, height) in [(4096,4096),(4736,3552),(3552,4736),(5472,3072)] {
+    for (width, height) in [(4096,4096),(4736,3552),(3552,4736),(5472,3072),(16_384,9_216),(32,16_384),(16_384,16_384)] {
       let geometry = try H3Geometry(width: width, height: height, stillImageMode: .nativeImage)
       XCTAssertEqual(geometry.videoLatentFrames, 1)
       XCTAssertEqual(geometry.audioRows, 0)
@@ -13,7 +14,45 @@ final class H3NativeImageTests: XCTestCase {
       XCTAssertEqual(packed.tags.count, 2 + width * height / 1024)
       XCTAssertFalse(packed.tags.contains(2))
     }
-    XCTAssertThrowsError(try H3Geometry(width: 8192, height: 8192, stillImageMode: .nativeImage))
+    XCTAssertThrowsError(try H3Geometry(width: 16_416, height: 32, stillImageMode: .nativeImage))
+    XCTAssertThrowsError(try H3Geometry(width: 16_383, height: 32, stillImageMode: .nativeImage))
+    XCTAssertThrowsError(try H3Geometry(width: 16_384, height: 32, stillImageMode: .singleLatent))
+    XCTAssertThrowsError(try H3Geometry(width: 16_384, height: 32, durationSeconds: 2.5))
+  }
+
+  func testFullNativeSquareKeepsReferenceRowsAndChecksMetalBeforeAllocation() throws {
+    let geometry = try H3Geometry(width: 16_384, height: 16_384, stillImageMode: .nativeImage)
+    let layout = try H3ReferenceLayout(geometry: geometry, textTags: [1, 0, 1],
+      references: [.image(latentHeight: 64, latentWidth: 64)])
+    XCTAssertEqual(layout.conditionVideoIndices.count, 1024)
+    XCTAssertEqual(layout.targetVideoIndices.count, 262_144)
+    XCTAssertTrue(layout.audioIndices.isEmpty)
+    let plan = try H3ImageMemoryPlan(rows: layout.tags.count, geometry: geometry)
+    XCTAssertNoThrow(try plan.validate(workingSet: plan.estimatedBytes, available: plan.estimatedBytes,
+      maxBuffer: plan.largestBufferBytes))
+    XCTAssertThrowsError(try plan.validate(workingSet: plan.estimatedBytes, available: 8 << 30,
+      maxBuffer: plan.largestBufferBytes))
+    XCTAssertThrowsError(try plan.validate(workingSet: plan.estimatedBytes, available: plan.estimatedBytes,
+      maxBuffer: plan.largestBufferBytes - 1))
+  }
+
+  func testMaximumEdgePNGRoundTripsIntoBoundedNativeEditReference() throws {
+    let w = 16_384, h = 32
+    let pixels = Data(repeating: 92, count: w * h * 3)
+    let png = try H3ImageOutput.png(rgb: pixels, width: w, height: h)
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+    let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, w)
+    XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, h)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+    try png.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let loaded = try H3StillReferenceMedia.load(path: url.path, maximumPixels: 1_048_576, nativeImage: true)
+    XCTAssertEqual(loaded.reference.width, 2048)
+    XCTAssertEqual(loaded.reference.height, 32)
+    XCTAssertThrowsError(try H3StillReferenceMedia.load(path: url.path))
+    XCTAssertEqual(try H3StillReferenceMedia.resolveCanvas(sourceWidth: 16_384, sourceHeight: 16_384,
+      maximumPixels: 1_048_576, nativeImage: true), .init(width: 1024, height: 1024))
   }
 
   func testFlowLCMUsesDenoisedPredictionThenInterpolatedNoise() throws {

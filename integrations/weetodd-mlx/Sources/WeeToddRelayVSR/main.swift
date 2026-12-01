@@ -8,14 +8,15 @@ import Darwin
 struct WeeToddRelayVSR {
   private enum Result: Sendable {
     case movie(RelayMovieResult)
-    case still(RelayMovie.Admission)
+    case still(RelayStill.Admission)
   }
   private static let usage = """
     Usage: WeeToddRelayVSR INPUT OUTPUT.mov --models DIRECTORY
            [--scale 2|4] [--steps 1|4] [--seed INTEGER] [--interval FRAMES] [--detail 0…2] [--frames LIMIT]
            [--source-start SECONDS] [--source-duration SECONDS]
            [--preflight]
-    WeeToddRelayVSR image INPUT_IMAGE OUTPUT.png --models DIRECTORY [--preflight]
+    WeeToddRelayVSR image INPUT_IMAGE OUTPUT.png --models DIRECTORY [--scale 2|4] [--seed INTEGER]
+           [--width PIXELS --height PIXELS] [--preflight]
 
     Native RelayVSR 2× or 4× on Apple Silicon. Source timestamps and audio are preserved.
     """
@@ -36,11 +37,9 @@ struct WeeToddRelayVSR {
       guard arguments.count >= 4, arguments.count.isMultiple(of: 2) else {
         throw RelayVSRError.invalid(usage)
       }
-      if still && (arguments.count != 4 || arguments[2] != "--models") {
-        throw RelayVSRError.invalid("Reference images use native 2×, four steps, seed 42 and detail 1. Supply INPUT OUTPUT.png --models DIRECTORY.")
-      }
       var options = RelayMovieOptions()
       var models: URL?
+      var width: Int?, height: Int?
       var seen = Set<String>()
       for index in stride(from: 2, to: arguments.count, by: 2) {
         let flag = arguments[index]
@@ -48,7 +47,15 @@ struct WeeToddRelayVSR {
         guard seen.insert(flag).inserted else {
           throw RelayVSRError.invalid("Repeated option \(flag).")
         }
+        if still && !["--models", "--seed", "--scale", "--width", "--height"].contains(flag) {
+          throw RelayVSRError.invalid("Unsupported still-image option \(flag).")
+        }
         switch flag {
+        case "--width", "--height":
+          guard still, let count = Int(value), (1...16_384).contains(count) else {
+            throw RelayVSRError.invalid("Use an image dimension from 1 to 16,384.")
+          }
+          if flag == "--width" { width = count } else { height = count }
         case "--scale":
           guard let number = Int(value), let scale = NativeRelayVSRScale(rawValue: number) else { throw RelayVSRError.invalid("RelayVSR supports native scale 2 or 4.") }
           options.scale = scale
@@ -86,6 +93,8 @@ struct WeeToddRelayVSR {
           throw RelayVSRError.invalid("The packaged MLX Metal library is missing. Use a complete Studio build.")
         }
         GPU.metallib = library
+      } else if FileManager.default.isReadableFile(atPath: folder.appendingPathComponent("mlx.metallib").path) {
+        GPU.metallib = folder.appendingPathComponent("mlx.metallib")
       }
       let started = Date()
       if preflight && !still {
@@ -98,11 +107,12 @@ struct WeeToddRelayVSR {
         if studio { emit(["event": "progress", "message": message]) }
         else { FileHandle.standardError.write(Data((message + "\n").utf8)) }
       }
-      let render = Task.detached { [arguments, models, options] () throws -> Result in
+      let render = Task.detached { [arguments, models, options, width, height] () throws -> Result in
         if still {
-          return try .still(RelayStill.process(input: URL(fileURLWithPath: arguments[0]),
+          return try .still(RelayStill.finish(input: URL(fileURLWithPath: arguments[0]),
             output: URL(fileURLWithPath: arguments[1]), models: models, preflight: preflight,
-            onWait: { report("Waiting for the native inference slot…") }))
+            scale: options.scale, width: width, height: height, seed: options.seed,
+            onWait: { report("Waiting for the native inference slot…") }, progress: report))
         }
         let movie = try await RelayMovie.upscale(input: URL(fileURLWithPath: arguments[0]),
           output: URL(fileURLWithPath: arguments[1]), modelDirectory: models, options: options,
@@ -129,8 +139,8 @@ struct WeeToddRelayVSR {
       if case .still(let admission) = result {
         let descriptor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(admission))
         var info: [String: Any] = ["preflight": preflight, "inference": !preflight, "admission": descriptor,
-          "seconds": elapsed, "metadata": ["task": "reference_image_upscale", "model": "relayvsr-x2",
-            "steps": 4, "seed": 42, "detail": 1]]
+          "seconds": elapsed, "metadata": ["task": "reference_image_upscale", "model": "relayvsr-x\(options.scale.rawValue)",
+            "steps": 4, "seed": options.seed, "detail": 1, "tilePlanVersion": 1]]
         if !preflight { info["image"] = arguments[1] }
         emit(["status": "ok", "result": info])
       } else if case .movie(let movie) = result, studio {

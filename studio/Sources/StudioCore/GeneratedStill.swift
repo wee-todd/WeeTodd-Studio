@@ -36,6 +36,10 @@ public struct GeneratedStillTake {
   }
 
   public func publish(_ source: URL, width: Int, height: Int, result: Data) throws -> URL {
+    try publish(source, width: width, height: height, result: result, finish: nil)
+  }
+
+  func publish(_ source: URL, width: Int, height: Int, result: Data, finish: [String: Any]?) throws -> URL {
     let manager = FileManager.default
     let input = source.standardizedFileURL.resolvingSymlinksInPath()
     let owned = worker.standardizedFileURL.resolvingSymlinksInPath()
@@ -63,15 +67,18 @@ public struct GeneratedStillTake {
     var receipt: [String: Any] = ["schema": "weetodd-generated-still-v1", "render": render]
     var asset = render["asset"] as? [String: Any] ?? [:]
     asset["path"] = published.path; asset["width"] = width; asset["height"] = height
+    receipt["finish"] = finish
     receipt["asset"] = asset
     receipt["imagePath"] = published.path; receipt["imageSHA256"] = digest
     receipt["receiptPath"] = final.appendingPathComponent("receipt.json").path
     receipt["storageFormat"] = (pixels == nil ? GeneratedStillFormat.png : format).rawValue
-    receipt["workerImageSHA256"] = try NativeHeadlessJob.fileHash(input)
+    if let sourceHash = finish?["inputSHA256"] as? String { receipt["workerImageSHA256"] = sourceHash }
+    else { receipt["workerImageSHA256"] = try NativeHeadlessJob.fileHash(input) }
     try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
       .write(to: staging.appendingPathComponent("receipt.json"), options: .withoutOverwriting)
     try manager.moveItem(at: staging, to: final)
-    try? manager.removeItem(at: worker)
+    if finish != nil { try? manager.removeItem(at: input) }
+    else { try? manager.removeItem(at: worker) }
     return published
   }
 

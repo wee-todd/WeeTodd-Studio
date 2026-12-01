@@ -1,9 +1,10 @@
 # Native RelayVSR 2× and 4×
 
-`WeeToddRelayVSR` upscales local SDR video at 2× or 4× and individual reference
-images at 2× on Apple Silicon. Swift MLX runs the Wan keyframe transformer and
-Flash reconstruction network on Metal. Video jobs use AVFoundation and produce
-an HEVC QuickTime movie. Still-image jobs produce a PNG.
+`WeeToddRelayVSR` upscales local SDR videos and individual still images at 2× or 4×
+on Apple Silicon. Image Studio uses either learned scale to finish H3 images.
+Studio’s existing LTX reference-image workflow uses the 2× pair. Swift MLX runs the
+Wan keyframe transformer and Flash reconstruction network on Metal. Video jobs use
+AVFoundation to write an HEVC QuickTime movie. The still-image worker writes a PNG.
 
 ## WeeTodd Studio
 
@@ -77,6 +78,20 @@ WeeToddRelayVSR image speaker.png speaker-relay2x.png --models "$RELAYVSR_MODEL_
 
 **Upscale reference with RelayVSR 2×** in Studio prepares the selected MSR portrait for the
 same [saved H3 take](../../studio/README.md#finish-a-saved-h3-take-in-ltx-25). Video dimensions and cadence come from the take.
+
+## Finish an Image Studio still
+
+The Image Studio worker accepts both released checkpoint pairs. Pass both output dimensions
+to use overlapped tiles and center-crop on the learned pixel grid. Each tile contributes its
+interior to the output, with at least 128 output pixels of context on each side of an internal seam.
+The worker completes Wan for every tile, releases those weights, and then loads Flash to
+reconstruct RGB. It takes a generation seed and writes its crop and tile dimensions to the
+JSON result. The requested output must fit within the source dimensions times the selected scale.
+
+```sh
+WeeToddRelayVSR image h3-2048x1152.png delivery-8192x4608.png \
+  --models "$RELAYVSR_MODEL_DIR" --scale 4 --width 8192 --height 4608 --seed 42
+```
 
 ## Qualified attention work skipping
 

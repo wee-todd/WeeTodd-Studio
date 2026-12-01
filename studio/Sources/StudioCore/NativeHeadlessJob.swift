@@ -70,10 +70,13 @@ public struct NativeHeadlessJob: Codable {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
   public static func fileHash(_ url: URL) throws -> String {
+    try fileHash(url, checkCancellation: { try Task.checkCancellation() })
+  }
+  static func fileHash(_ url: URL, checkCancellation: () throws -> Void) throws -> String {
     let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
     var digest = SHA256()
     while try autoreleasepool(invoking:{ () throws -> Bool in
-      try Task.checkCancellation()
+      try checkCancellation()
       guard let chunk=try handle.read(upToCount:1024*1024),!chunk.isEmpty else{return false}
       digest.update(data:chunk);return true
     }) {}

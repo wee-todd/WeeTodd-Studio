@@ -41,6 +41,7 @@ public enum H3PlatoImageEncoder {
   public static func encode(requestData: Data, output: URL,
     progress: (String) -> Void = { _ in }) throws -> Receipt {
     let (job, selection) = try request(requestData)
+    try H3ImageMemoryPlan.checkDevice(rows: job.geometry.videoRows, geometry: job.geometry)
     let manager = FileManager.default
     guard output.isFileURL, output.pathExtension == "safetensors", !manager.fileExists(atPath: output.path) else {
       throw H3CheckpointError.invalid("Choose a new .safetensors destination.")
@@ -60,7 +61,7 @@ public enum H3PlatoImageEncoder {
     for (index, picture) in job.pictures.enumerated() {
       progress("Encoding reference \(index + 1) of \(job.pictures.count)")
       try autoreleasepool {
-        let loaded = try H3StillReferenceMedia.load(path: picture.path, maximumPixels: 1_048_576)
+        let loaded = try H3StillReferenceMedia.load(path: picture.path, maximumPixels: 1_048_576, nativeImage: true)
         guard loaded.sourceSHA256 == picture.sha256 else { throw H3CheckpointError.invalid("Selected reference changed.") }
         let image = loaded.reference
         let result = try H3PlatoVision4B.encodeWithAudit(reference: image, donor: model, key: key, useLoRA: true)

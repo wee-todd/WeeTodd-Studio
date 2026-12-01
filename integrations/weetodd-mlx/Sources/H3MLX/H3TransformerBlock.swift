@@ -43,7 +43,7 @@ public enum H3TransformerBlock {
 
   private static func prepareRotaryAngles(file: SafeTensorFile,
     prefix: String, positions: MLXArray, maximumRows: Int = 40_000) throws -> H3RotaryAngles {
-    guard positions.ndim == 2, [40_000,64_000,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(positions.shape[0]),
+    guard positions.ndim == 2, [40_000,64_000,H3Geometry.maximumImagePackedRows,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(positions.shape[0]),
       positions.shape[1] == 3, positions.dtype == .float32 else {
       throw H3CheckpointError.invalid("Invalid H3 rotary positions.")
     }
@@ -66,7 +66,7 @@ public enum H3TransformerBlock {
 
   private static func prepareRotaryAngles(inverse: MLXArray,
     positions: MLXArray, maximumRows: Int = 40_000) throws -> H3RotaryAngles {
-    guard positions.ndim == 2, [40_000,64_000,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(positions.shape[0]),
+    guard positions.ndim == 2, [40_000,64_000,H3Geometry.maximumImagePackedRows,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(positions.shape[0]),
       positions.shape[1] == 3, positions.dtype == .float32 else {
       throw H3CheckpointError.invalid("Invalid H3 rotary positions.")
     }
@@ -103,6 +103,7 @@ public enum H3TransformerBlock {
     sharp: H3SharpCurve? = nil, modelTimes: [Float]? = nil,
     regenerateAdmission:H3RegenerateAdmission? = nil,
     regenerateAttentionPlan:H3RegenerateAttentionPlan? = nil,
+    imageStageBudget: UInt64? = nil,
     rotaryAngles: H3RotaryAngles? = nil, maximumRows: Int = 40_000,
     rowWindow: Int = 16384, vdn: H3VDNRuntime? = nil,fastTiles:H3FastTiles? = nil,
     preparedWeights: H3PreparedBlock? = nil,
@@ -111,7 +112,7 @@ public enum H3TransformerBlock {
     onAttentionBackend: @escaping (H3FastAttention.Consumer) -> Void = { _ in },
     observe: (String, MLXArray) throws -> Void) throws -> MLXArray {
     guard (0..<50).contains(index), input.ndim == 3,
-      input.shape[0] == 1, [40_000,64_000,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(input.shape[1]),
+      input.shape[0] == 1, [40_000,64_000,H3Geometry.maximumImagePackedRows,H3RegenerateAdmission.maximumPackedRows].contains(maximumRows), (1...maximumRows).contains(input.shape[1]),
       input.shape[2] == 5376, input.dtype == .bfloat16,
       modulation.ndim == 2, (1...128).contains(modulation.shape[0]),
       modulation.shape[1] == 96768, modulation.dtype == .bfloat16,
@@ -146,6 +147,13 @@ public enum H3TransformerBlock {
     }
     let blockLoRA = try preparedWeights?.prepareLoRA(lora) ?? lora
     let layout = try preparedWeights?.layout ?? H3CheckpointLayout(url: checkpointURL, allowNativeImage: true)
+    if maximumRows == H3Geometry.maximumImagePackedRows {
+      guard layout.isNativeImage, (imageStageBudget != nil) == (input.shape[1] > H3ImageMemoryPlan.denseRowLimit) else {
+        throw H3CheckpointError.invalid("Large H3 image rows require bounded dense attention.")
+      }
+    } else if imageStageBudget != nil {
+      throw H3CheckpointError.invalid("Image attention requires native image geometry.")
+    }
     try validateTrainedAttentionGeometry(variant:layout.fastVariant,tiles:fastTiles,rows:input.shape[1])
     if attendedOverride != nil {
       try validateAttendedOverrideLayout(fastVariant: layout.fastVariant, curveRank: layout.curveRank)
@@ -311,7 +319,7 @@ public enum H3TransformerBlock {
       project: { try project($0, $1, rows: $2, columns: $3, qkv: $4) },
       hybridAttention:hybrid, attendedOverride: attendedOverride,
       feedRowChunk: regenerateAdmission != nil ? 8192 : preparedWeights != nil && count >= 16_384 ? preparedFeedRowChunk:nil,
-      regenerateMaximumStageBytes:regenerateAdmission?.maximumStageBytes,
+      regenerateMaximumStageBytes:regenerateAdmission?.maximumStageBytes ?? imageStageBudget,
       regenerateAttentionPlan:regenerateAttentionPlan,
       drainAttentionInputs: preparedWeights != nil && fastTiles == nil,
       queueBranches: preparedWeights != nil && layout.fastVariant != nil && count <= 16_384,

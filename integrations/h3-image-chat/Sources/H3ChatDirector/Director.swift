@@ -48,14 +48,73 @@ package struct DirectorResponse: Decodable {
         return !text[action.range.upperBound...].contains(/"action"\s*:/)
     }
 
+    /// When the user unambiguously names one surviving element from each source,
+    /// number those elements in Swift so the small donor cannot misbind a Subject.
+    private static func bindSourceSubjects(_ caption: String, brief: String, referenceCount: Int) -> String {
+        guard referenceCount > 1,
+              H3DirectorPrompt.captionDetail(brief: brief, proposal: caption, referenceCount: referenceCount) == .scene
+        else { return caption }
+        let sourceRole = /(?i)\b(?:the|a|an)\s+((?:(?!(?:from|of|to|on|in|at|with|and|or|the|a|an)\b)[\p{L}\d’'-]+\s+){0,5}[\p{L}\d’'-]+)\s+from\s+<Picture (\d+)>/
+        var roles = [Int: String]()
+        for match in brief.matches(of: sourceRole) {
+            guard let index = Int(match.output.2), (1...referenceCount).contains(index), roles[index] == nil else { return caption }
+            roles[index] = String(match.output.1)
+        }
+        guard roles.count == referenceCount else { return caption }
+        var target = caption
+        var definitions = [String]()
+        var subjects = [String]()
+        for index in 1...referenceCount {
+            guard let role = roles[index], let noun = role.split(separator: " ").last else { return caption }
+            let picture = "<Picture \(index)>"
+            let subject = "<Subject \(index)>"
+            guard target.contains(picture) || target.contains(subject) || target.localizedCaseInsensitiveContains(String(noun)) else { return caption }
+            definitions.append("The " + role + " from " + picture + " is " + subject + ".")
+            subjects.append(subject)
+            target = target.replacingOccurrences(of: "the " + role + " from " + picture, with: subject, options: .caseInsensitive)
+            target = target.replacingOccurrences(of: subject + ", " + subject + ",", with: subject)
+            target = target.replacingOccurrences(of: subject + ", " + subject, with: subject)
+        }
+        if !target.localizedCaseInsensitiveContains("the target image") {
+            definitions.append("The target image combines " + subjects.formatted(.list(type: .and)) + ".")
+        }
+        return definitions.joined(separator: " ") + " " + target
+    }
+
     static func caption(_ raw: String, request: ChatRequest) throws -> Self {
-        let caption = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var caption = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let latest = request.messages.last?.content ?? ""
         let invalidStart = /(?i)^(?:[{`#]|(?:here(?: is|'s)|certainly|sure[,!]|(?:image )?(?:prompt|caption)\s*:))/
         guard caption.count >= 40, caption != latest.trimmingCharacters(in: .whitespacesAndNewlines),
               !caption.contains(invalidStart) else {
             throw ChatError("The director did not return an expanded image caption.")
         }
+        // A lone explicitly assigned source has an unambiguous role. The donor may
+        // describe the complete target but omit the label. Restore the user's own
+        // source-assignment sentence before applying normal slot validation.
+        if request.referenceCount == 1, !caption.contains("<Picture 1>"),
+           let role = latest.firstMatch(of: /(?i)(?:^|[.!?]\s+)(Use <Picture 1> as [^.!?\n]{1,180}[.!])/) {
+            caption = String(role.output.1) + " " + caption
+        }
+        if request.referenceCount > 0,
+           let supplied = latest.firstMatch(of: /(?i)\b(?:keep|preserve|retain)\b[^.!?\n]{0,130}?\bincluding\s+([^.!?\n]{1,400})/) {
+            // Keep explicit source-detail lists faithful when the model drops a garment
+            // component or identifying feature. Copy only details absent from the caption.
+            let details = supplied.output.1.split(separator: ",").map {
+                String($0).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #"^(?:and |as well as )"#, with: "", options: [.regularExpression, .caseInsensitive])
+            }
+            let captionWords = Set(caption.lowercased().split { !$0.isLetter && !$0.isNumber })
+            let missing = details.filter { detail in
+                let words = detail.lowercased().split { !$0.isLetter && !$0.isNumber }.filter {
+                    $0.count > 2 && !["the", "and", "his", "her", "its", "their", "with"].contains($0)
+                }
+                return !words.isEmpty && !words.allSatisfy(captionWords.contains)
+            }
+            if !missing.isEmpty, details.count > 1 {
+                caption += " Retain the specified source details, including " + missing.formatted(.list(type: .and)) + "."
+            }
+        }
+        caption = bindSourceSubjects(caption, brief: latest, referenceCount: request.referenceCount)
         // Recovery must preserve supplied literal copy even when the caption omits quotation marks.
         if latest.contains(/(?i)\b(?:reads?|says?|spells?|text|lettering|caption|sign|title)\b/) {
             for match in latest.matches(of: /"([^"\n]+)"|“([^”\n]+)”/) {
@@ -86,10 +145,19 @@ package struct DirectorResponse: Decodable {
            ["```", "```json"].contains(text[..<firstLine].lowercased()), text.hasSuffix("```") {
             text = String(text[text.index(after: firstLine)...].dropLast(3))
         }
+        // The donor can emit a complete text answer and stop just before the closing brace.
+        // Only recover the two canonical reply fields with a fully closed JSON string.
+        if text.wholeMatch(of: /\{\s*"action"\s*:\s*"reply"\s*,\s*"message"\s*:\s*"(?:\\.|[^"\\])*"\s*/) != nil {
+            text.append("}")
+        }
         let result = try JSONDecoder().decode(Self.self, from: Data(text.utf8))
         let message = result.message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { throw ChatError("The director returned an empty message.") }
         if result.action == .reply {
+            // A syntactically valid reply can still stop at the introduction to its deliverable.
+            if message.contains(/(?i)\b(?:here(?:['’]s| is| are)|(?:corrected|revised|updated|requested|following) (?:image|prompt|description|version))[^:\n]{0,200}[:：]$/) {
+                throw ChatError("The reply introduced an answer and stopped. Deliver the requested text, choose render for an image correction, or ask a specific clarification.")
+            }
             return Self(action: .reply, message: message, prompt: nil)
         }
         let prompt: String
@@ -118,6 +186,16 @@ package struct DirectorResponse: Decodable {
         guard Set(0..<referenceCount).allSatisfy({ labeled.contains($0 + 1) || excluded.contains($0 + 1) }) else {
             throw ChatError("The image prompt omitted an attached reference slot.")
         }
+        // Preserve unambiguous positive camera measurements. Alternatives and requests to
+        // replace a setting need contextual interpretation and are left to the director.
+        let cameraValue = /(?i)\b(?:\d+(?:\.\d+)?\s*mm|f\s*\/\s*\d+(?:\.\d+)?|ISO\s*\d+)\b/
+        func cameraValues(_ text: String) -> Set<String> {
+            Set(text.matches(of: cameraValue).map { $0.output.lowercased().filter { !$0.isWhitespace } })
+        }
+        if !userRequest.contains(/(?i)\b(?:instead|rather than|replace|avoid|either|or|not|from \d+\s*mm)\b/),
+           !cameraValues(userRequest).isSubset(of: cameraValues(prompt)) {
+            throw ChatError("The image prompt omitted or changed a supplied camera setting.")
+        }
         let userTurns = history.filter { $0.role == .user }.map(\.content) + [userRequest]
         // An explicitly enumerated ink set binds this request. Reject added common
         // color names so the generator can retry with the user's exact palette.
@@ -138,6 +216,7 @@ package struct DirectorResponse: Decodable {
                 }
             }
         }
-        return Self(action: .render, message: message, prompt: prompt)
+        let summary = (message == prompt || result.prompt == nil) ? H3DirectorPrompt.preparedMessage : message
+        return Self(action: .render, message: summary, prompt: prompt)
     }
 }

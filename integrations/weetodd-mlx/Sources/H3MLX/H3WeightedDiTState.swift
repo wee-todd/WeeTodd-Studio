@@ -71,6 +71,7 @@ final class H3WeightedDiTState {
   private let fastTiles:H3FastTiles?
   private let preparedWindowSize: Int?
   private var transformerWeightCache:H3TransformerWeightCache?
+  private let imageStageBudget: UInt64?
   private let isNativeImage: Bool
   private let allowMPP: Bool
   private let experimentalSol: H3SolTaskPolicy?
@@ -130,12 +131,18 @@ final class H3WeightedDiTState {
       (1...128).contains(timestepTable.count),
       timestepTable.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
       zip(timestepTable, timestepTable.dropFirst()).allSatisfy({ $0 < $1 }),
-      ([40_000,64_000].contains(layout.maximumPackedRows) || (regenerate != nil && layout.maximumPackedRows == H3RegenerateAdmission.maximumPackedRows)),
+      ([40_000,64_000].contains(layout.maximumPackedRows)
+        || (allowNativeImage && layout.maximumPackedRows == H3Geometry.maximumImagePackedRows) || (regenerate != nil && layout.maximumPackedRows == H3RegenerateAdmission.maximumPackedRows)),
       (1...layout.maximumPackedRows).contains(layout.tags.count) else {
       throw H3CheckpointError.invalid("Invalid H3 denoiser preparation request.")
     }
     let checkpointLayout = try H3CheckpointSource.layout(checkpointURL, omni: omni?.source, allowNativeImage: allowNativeImage)
     isNativeImage = checkpointLayout.isNativeImage
+    guard layout.maximumPackedRows != H3Geometry.maximumImagePackedRows || isNativeImage else {
+      throw H3CheckpointError.invalid("Expanded image geometry requires the native H3 image checkpoint.")
+    }
+    imageStageBudget = isNativeImage && layout.tags.count > H3ImageMemoryPlan.denseRowLimit
+      ? UInt64(GPU.deviceInfo().maxRecommendedWorkingSetSize) : nil
     if checkpointLayout.isNativeImage {
       guard layout.audioRows == 0, projectionMode == .weightDecoded,
         nativeWorkerURL == nil, experimentalSol == nil, funControl == nil, vdn == nil,
@@ -229,7 +236,7 @@ final class H3WeightedDiTState {
     // Controls and larger spatial admission retain their independently
     // qualified execution paths. Core H3 uses bounded stage-local owners.
     preparedWindowSize = regenerate == nil && nativeWorkerURL == nil && projectionMode == .weightDecoded && funControl == nil
-      && vdn == nil && layout.maximumPackedRows == 40_000
+      && vdn == nil && (layout.maximumPackedRows == 40_000 || isNativeImage)
       ? (checkpointLayout.fastVariant == nil ? 1:2) : nil
     if checkpointLayout.fastVariant != nil {
       guard regenerate == nil,blockCount == 50,funControl == nil,effective.isEmpty,vdn == nil,
@@ -429,6 +436,9 @@ final class H3WeightedDiTState {
     if regenerate != nil {
       video=try H3InputProjection.evaluateRegenerate(checkpointURL:checkpointURL,kind:.video,input:videoLatents)
       audio=try H3InputProjection.evaluateRegenerate(checkpointURL:checkpointURL,kind:.audio,input:audioLatents)
+    } else if imageStageBudget != nil {
+      video = try H3InputProjection.evaluateRegenerate(checkpointURL: checkpointURL, kind: .video, input: videoLatents)
+      audio = MLXArray.zeros([1, 0, 5376], dtype: .bfloat16)
     } else {
       video=try H3InputProjection.evaluate(checkpointURL:checkpointURL,kind:.video,input:videoLatents,omni:omni?.source).asType(.bfloat16)
       audio = isNativeImage ? MLXArray.zeros([1, 0, 5376], dtype: .bfloat16)
@@ -523,6 +533,7 @@ final class H3WeightedDiTState {
           modulationIndices: packed.modulationIndices,
           positions: packed.positions, projectionMode: projectionMode,
           lora: application, regenerateAdmission:regenerate?.admission,regenerateAttentionPlan:regenerate?.attentionPlan,
+          imageStageBudget: imageStageBudget,
           rotaryAngles: rotaryAngles, maximumRows: layout.maximumPackedRows,
           vdn:vdn,fastTiles:fastTiles,preparedWeights:owner,attendedOverride:attendedOverride,onAttentionBackend: { consumer in
             switch consumer {

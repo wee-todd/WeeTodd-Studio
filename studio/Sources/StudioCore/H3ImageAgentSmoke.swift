@@ -8,6 +8,7 @@ public enum H3ImageAgentSmoke {
     var outputDirectory: String
     var width: Int
     var height: Int
+    var mode: H3ImageResolutionMode?
     var seed: UInt64
   }
 
@@ -21,7 +22,7 @@ public enum H3ImageAgentSmoke {
         let input = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
         let result = try await H3ImageAgent.run(messages: input.messages, references: input.referencePaths.map { URL(fileURLWithPath: $0) },
           width: input.width, height: input.height, seed: input.seed, modelRoot: URL(fileURLWithPath: input.modelRoot),
-          outputDirectory: URL(fileURLWithPath: input.outputDirectory)) { progress in
+          outputDirectory: URL(fileURLWithPath: input.outputDirectory), mode: input.mode ?? .native) { progress in
             FileHandle.standardError.write(Data((progress + "\n").utf8))
           }
         var receipt = ["message": result.message]

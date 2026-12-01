@@ -6,8 +6,7 @@ import UniformTypeIdentifiers
 
 public enum H3ImageOutput {
   public static func png(rgb: Data, width: Int, height: Int) throws -> Data {
-    guard (1...8192).contains(width), (1...8192).contains(height),
-      width * height <= 20_000_000,
+    guard (1...H3Geometry.maximumImageSide).contains(width), (1...H3Geometry.maximumImageSide).contains(height),
       rgb.count == width * height * 3,
       let provider = CGDataProvider(data: rgb as CFData),
       let image = CGImage(width: width, height: height, bitsPerComponent: 8,
@@ -50,7 +49,9 @@ public enum H3ImageOutput {
       image = try H3VideoVAEDecoder.decodeStill(checkpointURL: decoder,
         latent: latent, mode: mode, selection: selection, memoryMode: memoryMode, precision: precision)
     }
-    let bytes = try H3LatentCodec.videoPixelsRGB8(image).asArray(UInt8.self)
-    return try png(rgb: Data(bytes), width: geometry.width, height: geometry.height)
+    let bytes = try H3LatentCodec.videoPixelsRGB8(image)
+    return try withExtendedLifetime(bytes) {
+      try png(rgb: bytes.asData(access: .noCopyIfContiguous).data, width: geometry.width, height: geometry.height)
+    }
   }
 }

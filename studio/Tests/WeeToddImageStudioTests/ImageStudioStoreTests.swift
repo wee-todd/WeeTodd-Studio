@@ -26,7 +26,7 @@ final class ImageStudioStoreTests: XCTestCase {
   @MainActor func testTurnCompletesInOriginalProjectAndReopensWithOriginalInputs() async throws {
     let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WHh0FkAAAAASUVORK5CYII="))
     let secondPNG = png + Data("second image".utf8)
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, refs, width, height, seed, _, output, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, refs, width, height, seed, _, output, _, _ in
       XCTAssertEqual(try refs.map { try Data(contentsOf: $0) }, [secondPNG, png])
       XCTAssertEqual(width, 576); XCTAssertEqual(height, 1024); XCTAssertEqual(seed, 15)
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -62,8 +62,88 @@ final class ImageStudioStoreTests: XCTestCase {
     XCTAssertEqual(reopened.modelRoot?.path, directory.path)
   }
 
+  @MainActor func testRenamePersistsWithoutMovingTheProjectOrLosingItsDraft() throws {
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults)
+    let id = try XCTUnwrap(store.project?.id)
+    let folder = try XCTUnwrap(store.folder)
+    store.editDraft { $0.text = "An unfinished brief" }
+    XCTAssertThrowsError(try store.rename(projectID: UUID(), to: "Wrong project"))
+    XCTAssertThrowsError(try store.rename(projectID: id, to: "  "))
+    try store.rename(projectID: id, to: "  Stage portraits  ")
+    let reopened = ImageStudioStore(dataDirectory: directory, defaults: defaults)
+    XCTAssertEqual(reopened.project?.title, "Stage portraits")
+    XCTAssertEqual(reopened.recent.first?.title, "Stage portraits")
+    XCTAssertEqual(reopened.folder, folder)
+    XCTAssertEqual(reopened.project?.id, id)
+    XCTAssertEqual(reopened.project?.draft.text, "An unfinished brief")
+  }
+
+  @MainActor func testChatsIsolateHistoryDraftsAndRunningTurnsAndRestoreTheirSelection() async throws {
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { messages, _, width, height, _, _, _, mode, _ in
+      XCTAssertEqual(messages.count, 1)
+      XCTAssertEqual(width, 768); XCTAssertEqual(height, 768)
+      XCTAssertEqual(mode, .relayVSR)
+      return .init(message: "Saved reply", prompt: nil, imageURL: nil)
+    }
+    store.setModelRoot(directory)
+    let firstID = try XCTUnwrap(store.project?.selectedChatID)
+    store.editDraft { $0.text = "A copper lantern"; $0.canvas.mode = .relayVSR }
+    store.send()
+    store.newChat()
+    let secondID = try XCTUnwrap(store.project?.selectedChatID)
+    XCTAssertNotEqual(firstID, secondID)
+    XCTAssertEqual(store.project?.history, [])
+    store.editDraft { $0.text = "Keep this second draft"; $0.seed = "45" }
+    try await finished(store)
+    XCTAssertEqual(store.project?.draft.text, "Keep this second draft")
+    XCTAssertEqual(store.project?.exchanges.count, 0)
+    store.openChat(firstID)
+    XCTAssertEqual(store.project?.exchanges.first?.reply, "Saved reply")
+    XCTAssertEqual(store.project?.selectedChat.title, "A copper lantern")
+    XCTAssertEqual(store.project?.history.count, 2)
+    XCTAssertEqual(store.project?.draft.canvas.mode, .relayVSR)
+    store.openChat(secondID)
+    let reopened = ImageStudioStore(dataDirectory: directory, defaults: defaults)
+    XCTAssertEqual(reopened.project?.selectedChatID, secondID)
+    XCTAssertEqual(reopened.project?.draft.seed, "45")
+    XCTAssertEqual(reopened.project?.draft.text, "Keep this second draft")
+    XCTAssertEqual(reopened.project?.chats.count, 2)
+    XCTAssertEqual(reopened.project?.history, [])
+  }
+
+  @MainActor func testDismissedComposerCannotWriteIntoTheNewChat() throws {
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults)
+    let first = try XCTUnwrap(store.project?.selectedChatID)
+    store.editDraft(in: first) { $0.text = "Original draft" }
+    store.newChat()
+    store.editDraft(in: first) { $0.text = "Late text field commit" }
+    store.send(in: first)
+    XCTAssertEqual(store.project?.draft.text, "")
+    XCTAssertTrue(store.project?.exchanges.isEmpty == true)
+    store.openChat(first)
+    XCTAssertEqual(store.project?.draft.text, "Original draft")
+  }
+
+  func testLegacyProjectBecomesOneChatWithoutMovingTakes() throws {
+    let id = UUID(), exchangeID = UUID()
+    let old: [String: Any] = ["version":1, "title":"Archive", "id":id.uuidString,
+      "draft":["text":"unfinished","seed":"42","references":[],"canvas":"largeSquare"] as [String: Any],
+      "exchanges":[["id":exchangeID.uuidString,"submitted":0,"user":"First take","seed":42,
+                    "references":[],"canvas":"portrait","state":"complete","reply":"Here it is.",
+                    "imagePath":"Takes/first/Output/still/image.png"] as [String: Any]]]
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: old).write(to: directory.appendingPathComponent("project.json"))
+    var restored = try ImageProject.read(directory)
+    XCTAssertEqual(restored.chats.count, 1); XCTAssertEqual(restored.selectedChatID, id)
+    XCTAssertEqual(restored.draft.text, "unfinished"); XCTAssertEqual(restored.draft.canvas.width, 1024)
+    XCTAssertEqual(restored.exchanges.first?.canvas.width, 576)
+    XCTAssertEqual(restored.exchanges.first?.imagePath, "Takes/first/Output/still/image.png")
+    restored.title = "Updated"; try restored.write(directory)
+    XCTAssertEqual(try ImageProject.read(directory).exchanges.first?.id, exchangeID)
+  }
+
   @MainActor func testCancelRestoresExactDraftAndDoesNotPolluteHistory() async throws {
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _ in
       try await Task.sleep(nanoseconds: 3_000_000_000)
       return .init(message: "Unused", prompt: nil, imageURL: nil)
     }
@@ -79,7 +159,7 @@ final class ImageStudioStoreTests: XCTestCase {
   }
 
   @MainActor func testInterruptedTurnRecoversAndTrainingOptInIsProspective() async throws {
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _ in
       .init(message: "A blue sky.", prompt: nil, imageURL: nil)
     }
     store.setModelRoot(directory)

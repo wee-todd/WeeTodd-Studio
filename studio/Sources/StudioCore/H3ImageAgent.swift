@@ -54,13 +54,20 @@ public enum H3ImageAgent {
   public static func run(messages: [H3ImageAgentTurn], references: [URL], width: Int, height: Int,
     seed: UInt64, modelRoot: URL, outputDirectory: URL,
     onProgress: @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult {
+    try await run(messages: messages, references: references, width: width, height: height, seed: seed,
+      modelRoot: modelRoot, outputDirectory: outputDirectory, mode: .native, onProgress: onProgress)
+  }
+
+  public static func run(messages: [H3ImageAgentTurn], references: [URL], width: Int, height: Int,
+    seed: UInt64, modelRoot: URL, outputDirectory: URL, mode: H3ImageResolutionMode,
+    onProgress: @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult {
     try await H3ImageAgentAdmission.shared.acquire()
     do {
       let cancellation = NativeHeadlessCancellation()
       let value = try await withTaskCancellationHandler {
         try await Task.detached(priority: .userInitiated) {
           try runTurn(messages: messages, references: references, width: width, height: height, seed: seed,
-            models: .init(root: modelRoot), output: outputDirectory,
+            models: .init(root: modelRoot), output: outputDirectory, mode: mode,
             helpers: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers"), cancellation: cancellation,
             progress: onProgress)
         }.value
@@ -74,14 +81,15 @@ public enum H3ImageAgent {
   }
 
   static func runTurn(messages: [H3ImageAgentTurn], references: [URL], width: Int, height: Int, seed: UInt64,
-    models: H3ImageAgentModelPaths, output: URL, helpers: URL, cancellation: NativeHeadlessCancellation,
+    models: H3ImageAgentModelPaths, output: URL, mode: H3ImageResolutionMode = .native, helpers: URL,
+    cancellation: NativeHeadlessCancellation,
     progress: (String) -> Void) throws -> H3ImageAgentResult {
+    let native = try mode.nativeDimensions(width: width, height: height)
     guard messages.last?.role == "user", !messages.isEmpty,
       messages.allSatisfy({ ["assistant", "user"].contains($0.role) && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
       references.count <= 4, Set(references.map(\.standardizedFileURL)).count == references.count,
       references.allSatisfy(\.isFileURL), models.root.isFileURL, output.isFileURL,
-      seed <= UInt32.max, (256...2048).contains(width), (256...2048).contains(height),
-      width.isMultiple(of: 32), height.isMultiple(of: 32), width * height <= 2_097_152 else {
+      seed <= UInt32.max else {
       throw StudioError.invalid("Use a user message, up to four distinct photos and a supported still canvas.")
     }
     let fm = FileManager.default
@@ -102,8 +110,8 @@ public enum H3ImageAgent {
       var lastStep: String?
       let result = try ExternalEngineProcess.run(executable: folder.appendingPathComponent(product), arguments: args,
         directory: folder, log: log, cancellation: cancellation) { line in
-        if stage == "render", let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-          let message = event["message"] as? String, message.hasPrefix("Sampling H3 image"), message != lastStep {
+        if ["render", "upscale"].contains(stage), let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+          let message = event["message"] as? String, (stage == "upscale" || message.hasPrefix("Sampling H3 image")), message != lastStep {
           lastStep = message; progress(message)
         }
       }
@@ -134,9 +142,16 @@ public enum H3ImageAgent {
     if action == "reply" { return .init(message: message, prompt: nil, imageURL: nil) }
     guard let prompt = decision["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       prompt.utf8.count <= 32_768 else { throw StudioError.invalid("The director returned an empty or oversized image prompt.") }
-    let missing = models.missingFiles
+    let missing = models.missingFiles(mode: mode, width: width, height: height)
     guard missing.isEmpty else { throw StudioError.invalid("The image model library is missing " + missing.joined(separator: ", ")) }
     guard !fm.fileExists(atPath: output.path) else { throw StudioError.invalid("This take already exists. Use a new take directory.") }
+    let relay = try mode.relayScale(width: width, height: height).map { scale in
+      guard fm.isExecutableFile(atPath: helpers.appendingPathComponent("H3/WeeToddRelayVSR").path) else {
+        throw StudioError.invalid("The bundled RelayVSR helper is missing.")
+      }
+      progress("Checking the learned RelayVSR \(scale.label) checkpoints")
+      return try H3ImageRelayFinish(scale: scale, root: models.relayLibrary, checkCancellation: cancellation.check)
+    }
     progress("Checking the calibrated H3 transformer")
     let calibrated = try H3ImageAgentCalibration.verify(models.denoiser, checkCancellation: cancellation.check)
     let take = try GeneratedStillTake(directory: output)
@@ -151,7 +166,7 @@ public enum H3ImageAgent {
       "image_vae": models.vae.path]
     var recipe: [String: Any] = ["format": "weetodd-headless-v2", "engine": "h3", "prompt": prompt,
       "components": components, "conditioning": ["version": 1, "task": "h3_image", "audio_policy": "generated", "inputs": refs] as [String: Any],
-      "config": ["width": width, "height": height, "seed": seed, "steps": 7, "sampling_method": "lcm",
+      "config": ["width": native.width, "height": native.height, "seed": seed, "steps": 7, "sampling_method": "lcm",
         "noise_clip_std": 0, "s_noise": 1.1, "s_noise_end": 0.9, "transformer_weight_cache_gb": 0] as [String: Any],
       "still_image": ["version": 1, "mode": "h3_image", "frame_selection": "middle", "request_id": id.uuidString] as [String: Any]]
     let selection = ["format": "weetodd-h3-plato-qwen35-4b-v1", "donor_directory": models.donor.path,
@@ -191,13 +206,33 @@ public enum H3ImageAgent {
       throw StudioError.invalid("The completed image does not match its H3 model and conditioning.")
     }
     let png = try NativeH3ImageResult.image(result: receipt, output: take.worker, fingerprint: fingerprint, requestID: id,
-      seed: UInt32(seed), width: width, height: height)
+      seed: UInt32(seed), width: native.width, height: native.height)
     // Store the original prompt and reproducible selection without stale scratch paths.
-    _ = try save(["prompt": prompt, "selection": selection, "references": refs, "seed": seed, "width": width, "height": height,
+    var generation: [String: Any] = ["prompt": prompt, "selection": selection, "references": refs, "seed": seed, "width": width, "height": height,
       "encoder": enc, "denoiser": models.denoiser.path, "calibrationVersion": 1,
-      "qualifiedDenoiserSHA256": H3ImageAgentCalibration.modelSHA256, "vae": models.vae.path] as [String: Any], "generation.json", in: output)
+      "qualifiedDenoiserSHA256": H3ImageAgentCalibration.modelSHA256, "vae": models.vae.path,
+      "resolutionMode": mode.rawValue, "nativeWidth": native.width, "nativeHeight": native.height]
+    var master = png
+    var finish: [String: Any]?
+    if let relay {
+      // The native image and worker receipt stay addressable even if the learned finish is interrupted.
+      generation["nativeImage"] = "worker/image.png"
+      generation["nativeReceipt"] = "worker/receipt.json"
+      let inputDigest = try NativeHeadlessJob.fileHash(png)
+      generation["nativeImageSHA256"] = inputDigest
+      master = take.worker.appendingPathComponent("relay.png")
+      progress("Upscaling the H3 image with RelayVSR \(relay.scale.label)")
+      finish = try relay.render(native: png, output: master, width: width, height: height, seed: seed) {
+        try execute("WeeToddRelayVSR", $0, "upscale")
+      }
+      finish?["inputSHA256"] = inputDigest
+      finish?["inputPath"] = png.path
+      generation["upscale"] = finish
+    }
+    _ = try save(generation, "generation.json", in: output)
+    try cancellation.check()
     progress("Saving your image")
-    let file = try take.publish(png, width: width, height: height, result: receiptData)
+    let file = try take.publish(master, width: width, height: height, result: receiptData, finish: finish)
     return .init(message: message, prompt: prompt, imageURL: file)
   }
 }
