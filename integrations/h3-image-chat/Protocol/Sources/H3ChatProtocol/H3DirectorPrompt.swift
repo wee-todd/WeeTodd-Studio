@@ -73,7 +73,7 @@ public enum H3DirectorPrompt {
             """ : """
             Current ordered slots: \(slots). \(sourceAccess(referencePixelsAvailable))
             Copy the exact <Picture N> label, including angle brackets, for every attached source. State each source's role. If the user excludes one, state that its content is omitted, or omit its label when the user directly says to ignore that slot.
-            Write one edit paragraph. Define the relevant source elements first using stable <Subject N> names where needed, for example the garment in <Picture 1> is <Subject 1>. Several sources can define one identity; one picture can supply several elements. Describe the target composition, what changes and what stays fixed. Specify which subject is preserved, changed, a property donor or a loose style reference. A donor supplies only its assigned property. Show the surface exposed by a removal, or both instances after a copy. Develop only the requested changes.
+            Write one edit paragraph. Define the relevant source elements first using stable <Subject N> names where needed, for example the garment in <Picture 1> is <Subject 1>. Several sources can define one identity; one picture can supply several elements. Describe the target composition, what changes and what stays fixed. Name the receiving object and its final property. A donor supplies only its assigned property. For a lettering change, write the entire resulting line when legible or supplied, with the requested substitution already in place. Show the surface exposed by a removal, or both instances after a copy. Develop only the requested changes.
             """
         return """
         For H3 describe one finished still in English unless another prompt language is requested. Start with the deliverable and its layout. Anchor counts, subject positions, viewpoint, and framing before colors, material or light. Preserve who is doing what to whom. If a subject is emerging from a container, show its body partly inside and its movement through the opening. Keep a single object consistent throughout. Use the requested medium. A limited palette is binding: use only its named inks throughout, including lettering, shadows and highlights. Carry the original medium, colors, framing and lighting through an edit that changes only one element. Add a style treatment only when requested. Keep short briefs concise. In a revision carry forward every unchanged requirement, exclusion and reference role. Show a single visible instant; omit a timed sequence or soundtrack. Keep the user's orientation or crop. For a grid, spell out rows, columns and reading order.
@@ -106,11 +106,22 @@ public enum H3DirectorPrompt {
         + " " + imageDescription(referenceCount: referenceCount, referencePixelsAvailable: referencePixelsAvailable)
     }
 
-    public enum CaptionDetail: Sendable { case standard, scene, compact }
+    public enum CaptionDetail: Sendable { case standard, scene, compact, localEdit }
+
+    private static let localEditInstructions = """
+        Write one short paragraph describing the edited image. For an attribute transfer, inspect the base picture first. Use its visible object as the subject of the opening sentence: “The [base object] in <Picture N> has [finished attribute] from <Picture M>.” For a color change the base supplies the silhouette, count, position and backdrop; the donor supplies the new color. Describe the actual receiving object by name. Keep its silhouette throughout the paragraph. For a lettering edit, read the affected line, apply the requested substitution and write the complete resulting line in its position. Include the other clearly readable lines in order when the user asks to keep them. If you cannot read a line, refer to its position and preserve it without guessing.
+        """
+
+    private static func hasQuotedEdit(_ brief: String) -> Bool {
+        brief.contains(/(?i)\b(?:change|replace|rename|correct|update)\s+(?:only\s+)?(?:(?:the|its|a)\s+)?(?:(?:word|number|numeral|lettering|text|title|headline|label|caption)\s+)?(?:from\s+)?["“']/)
+    }
 
     public static func captionDetail(brief: String, proposal: String, referenceCount: Int) -> CaptionDetail {
-        let briefOnly = /(?i)\b(?:one[- ]sentence|single[- ]sentence|one[- ]line|keep (?:it|the (?:prompt|description)) (?:short|brief|concise)|(?:change|replace|swap|adjust) only|only (?:change|replace|swap|adjust)|(?:simple|minimal|flat) (?:graphic|logo|icon))\b/
-        if brief.contains(briefOnly) { return .compact }
+        let short = /(?i)\b(?:one[- ]sentence|single[- ]sentence|keep (?:it|the (?:prompt|description)) (?:short|brief|concise))\b/
+        if brief.contains(short) { return .compact }
+        let narrow = /(?i)\b(?:(?:change|replace|swap|adjust|recolou?r) only|only (?:change|replace|swap|adjust|recolou?r))\b/
+        if referenceCount > 0, brief.contains(narrow) || hasQuotedEdit(brief) { return .localEdit }
+        if brief.contains(narrow) || brief.contains(/(?i)\b(?:one[- ]line|(?:simple|minimal|flat) (?:graphic|logo|icon))\b/) { return .compact }
         let photograph = /(?i)\b(?:photo(?:graph(?:ic|y)?)?|portrait|cinematic|candid|cellphone|phone camera|lens|DSLR|film still)\b/
         return referenceCount > 1 || brief.contains(photograph) || proposal.contains(photograph) ? .scene : .standard
     }
@@ -120,6 +131,7 @@ public enum H3DirectorPrompt {
             let slots = (0..<min(16, max(0, referenceCount))).map { "<Picture \($0 + 1)>" }.joined(separator: ", ")
             let sources = slots.isEmpty ? "Use no source markers." :
                 "Available ordered pictures: " + slots + ". Use exact <Picture N> markers for applicable sources. " + sourceAccess(referencePixelsAvailable)
+            if detail == .localEdit { return localEditInstructions + " " + sources }
             if detail == .compact {
                 return "Write only the requested final still-image prompt in one short sentence. Name the exact change or minimal design, its source roles, and what stays fixed. Preserve literal copy, geometry and palette. Omit embellishment. " + sources
             }
@@ -143,6 +155,13 @@ public enum H3DirectorPrompt {
         if detail != .standard {
             let slots = (0..<min(16, max(0, referenceCount))).map { "<Picture \($0 + 1)>" }.joined(separator: ", ")
             let roles = slots.isEmpty ? "" : " Name all applicable picture slots in the actual paragraph: " + slots + "."
+            if detail == .localEdit {
+                let lettering = hasQuotedEdit(brief) && brief.contains(/(?i)\b(?:line|word|number|numeral|lettering|text|title|headline|label|caption|inscription|sign)\b/)
+                let target = lettering
+                    ? "Write the visible wording in the final image in reading order. Quote the whole edited line including the unchanged words, exactly as it will appear. Then describe the retained layout and materials. Use only supplied or clearly legible wording."
+                    : "Describe the finished target and its retained details directly. Use each source only in the role assigned in the brief."
+                return "Requested local edit:\n" + brief + "\n" + target + roles
+            }
             if detail == .compact {
                 return "Requested image edit or design:\n" + brief + "\nWrite one short sentence describing the result." + roles
             }

@@ -207,7 +207,9 @@ import Testing
     #expect(H3DirectorPrompt.captionDetail(brief: "A 35 mm candid of the station.", proposal: "", referenceCount: 0) == .scene)
     #expect(H3DirectorPrompt.captionDetail(brief: "I meant the other side.", proposal: "A cinematic still beside a window.", referenceCount: 0) == .scene)
     #expect(H3DirectorPrompt.captionDetail(brief: "Compose the figure, coat and room.", proposal: "", referenceCount: 3) == .scene)
-    #expect(H3DirectorPrompt.captionDetail(brief: "Only change the glass color.", proposal: "A photograph.", referenceCount: 2) == .compact)
+    #expect(H3DirectorPrompt.captionDetail(brief: "Only change the glass color.", proposal: "A photograph.", referenceCount: 2) == .localEdit)
+    #expect(H3DirectorPrompt.captionDetail(brief: "Replace the title “Dawn” with “Dusk”.", proposal: "", referenceCount: 1) == .localEdit)
+    #expect(H3DirectorPrompt.captionDetail(brief: "Only change the glass color. Keep the prompt short.", proposal: "", referenceCount: 2) == .compact)
     #expect(H3DirectorPrompt.captionDetail(brief: "A flat logo, keep the prompt short.", proposal: "", referenceCount: 0) == .compact)
     #expect(H3DirectorPrompt.captionDetail(brief: "An etched print of mountains.", proposal: "", referenceCount: 0) == .standard)
 }
@@ -253,7 +255,7 @@ import Testing
     #expect(actual.contains("tiny or obscured"))
     #expect(!actual.contains("cannot see the pictures"))
     #expect(!actual.contains(#""action":"render""#))
-    for detail in [H3DirectorPrompt.CaptionDetail.standard, .compact, .scene] {
+    for detail in [H3DirectorPrompt.CaptionDetail.standard, .compact, .scene, .localEdit] {
         #expect(H3DirectorPrompt.captionSystem(referenceCount: 2, detail: detail).contains("cannot see the pictures"))
         #expect(H3DirectorPrompt.captionSystem(referenceCount: 2, detail: detail, referencePixelsAvailable: true)
             .contains("actual ordered pictures"))
@@ -302,4 +304,20 @@ import Testing
     let request = ChatRequest(donorDirectory: "/models/test", messages: [.init(role: .user, content: brief)], referenceCount: 2)
     let caption = "The person in <Picture 1> and <Picture 2> is <Subject 1>. The target image places <Subject 1> beside a window."
     #expect(try DirectorResponse.caption(caption, request: request, referencePixelsAvailable: true).prompt == caption)
+}
+
+@Test func letteringEditsCheckTheReplacementAcrossBothRenderPasses() throws {
+    let brief = #"Edit the sign in <Picture 1>. Change only the title “Cafe 01” to “Café 07!”."#
+    let request = ChatRequest(donorDirectory: "/models/qwen", messages: [.init(role: .user, content: brief)], referenceCount: 1)
+    let final = #"The sign from <Picture 1> displays “Café 07!” across its upper edge. The frame stays navy."#
+    #expect(try DirectorResponse.caption(final, request: request).prompt == final)
+    let stale = final.replacingOccurrences(of: "Café 07!", with: "Cafe 01")
+    let wire = try H3DirectorPrompt.target(action: .render, message: "Ready.", prompt: stale)
+    #expect(throws: ChatError.self) { try DirectorResponse.caption(stale, request: request) }
+    #expect(throws: ChatError.self) { try DirectorResponse.parse(wire, referenceCount: 1, userRequest: brief) }
+    for contextual in [#"Keep the sign. Do not replace “OPEN” with “CLOSED”."#,
+                       #"Edit the sign. Change “OPEN” to “CLOSED” or “PAUSED”."#,
+                       #"Replace “wool” with “silk” for the fabric."#] {
+        #expect(try DirectorResponse.parse(wire, referenceCount: 1, userRequest: contextual).action == .render)
+    }
 }

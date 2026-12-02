@@ -85,6 +85,8 @@ Suppose a photograph shows a navy satchel on a bench, a paper ticket beside it, 
 
 Inspect the repaired patch edge, then compare the ticket and bag against the original. If a new label appears, narrow the sentence about the repair to the scuff’s location and height. Leave the label out of any instruction about repainting.
 
+For a lettering repair, give the position and the exact replacement. For example, on a three-line sign reading “NORTH PIER”, “GATE 04” and “OPEN 08:30”, ask to change only the middle numeral to “07”. Check that the expanded prompt gives the complete middle line as “GATE 07” and preserves the top and bottom lines. If lettering is too small to read, supply the exact words in chat. Zoom in on the finished image to check the digits and punctuation.
+
 ### Two pictures, conflicting cues
 
 Imagine a donor photographed against orange velvet but only its metal surface is wanted. Put the base scene first and write “hammered metal finish only” on the donor. Establish who decides the silhouette, position and lighting. If the designer really wants both a matte finish and a recognizable bright metal reflection across the *entire* surface, settle which look has priority or place the two finishes on different parts.

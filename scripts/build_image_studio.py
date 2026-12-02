@@ -11,7 +11,7 @@ from pathlib import Path
 from build_studio_app import prepare_swift_toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def build(output: Path, identity: str) -> None:
@@ -129,7 +129,7 @@ def build(output: Path, identity: str) -> None:
             "CFBundlePackageType": "APPL",
             "CFBundleExecutable": "WeeToddImageStudio",
             "CFBundleShortVersionString": VERSION,
-            "CFBundleVersion": "4",
+            "CFBundleVersion": "5",
             "CFBundleIconFile": "AppIcon",
             "LSMinimumSystemVersion": "14.0",
             "NSHighResolutionCapable": True,

@@ -206,6 +206,18 @@ package struct DirectorResponse: Decodable {
         }
         // Verify explicit target lettering on the structured response and on every caption-development pass.
         // Text mentioned as a source to replace/translate does not itself have to appear in the finished image.
+        // Only enforce quoted substitutions in an affirmative lettering instruction. Quotes
+        // can also identify a style, an object to remove, or alternatives the director may choose.
+        let substitution = /(?i)(?:^|[.!?;\n]\s*|\band\s+)(?:please\s+)?(?:only\s+)?(?:change|replace|rename|correct|update)\s+(?:only\s+)?(?:(?:the|its)\s+)?(?:(word|number|numeral|lettering|text|title|headline|label|caption)\s+)?(?:from\s+)?(?:"[^"]+"|“[^”]+”|'[^'\n]+')\s+(?:to|with)\s+(?:"([^"]+)"|“([^”]+)”|'([^'\n]+)')/
+        let lettering = /(?i)\b(?:sign|poster|wording|typeface|headline|caption|label|lettering|inscription|text)\b/
+        for match in userRequest.matches(of: substitution) {
+            guard match.output.1 != nil || userRequest.contains(lettering),
+                  userRequest[match.range.upperBound...].prefixMatch(of: /(?i)\s+or\b/) == nil,
+                  let replacement = match.output.2 ?? match.output.3 ?? match.output.4 else { continue }
+            if !prompt.contains(replacement) {
+                throw ChatError("The finished lettering must include the supplied replacement exactly: " + String(replacement))
+            }
+        }
         let copy = /(?i)\b(?:reads?|says?|spells?|reading|saying|spelling|(?:new |final )?(?:title|headline|label|caption|text|lettering)(?:\s+(?:is|of))?)\s*(?:exactly\s*)?[:=]?\s*(?:"([^"]+)"|“([^”]+)”|'([^'\n]+)')/
         for match in userRequest.matches(of: copy) {
             let following = userRequest[match.range.upperBound...]
