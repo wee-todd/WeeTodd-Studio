@@ -9,6 +9,8 @@ public enum H3ImageAgentSmoke {
     var width: Int
     var height: Int
     var mode: H3ImageResolutionMode?
+    var referenceCacheDirectory: String?
+    var renderPrompt: String?
     var seed: UInt64
   }
 
@@ -22,7 +24,9 @@ public enum H3ImageAgentSmoke {
         let input = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
         let result = try await H3ImageAgent.run(messages: input.messages, references: input.referencePaths.map { URL(fileURLWithPath: $0) },
           width: input.width, height: input.height, seed: input.seed, modelRoot: URL(fileURLWithPath: input.modelRoot),
-          outputDirectory: URL(fileURLWithPath: input.outputDirectory), mode: input.mode ?? .native, onPreview: { frame in
+          outputDirectory: URL(fileURLWithPath: input.outputDirectory), mode: input.mode ?? .native,
+          referenceCacheDirectory: input.referenceCacheDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) },
+          renderPrompt: input.renderPrompt, onPreview: { frame in
             if case let .sampling(step, total) = frame.stage {
               FileHandle.standardError.write(Data("Live preview \(step)/\(total) · \(frame.image.width) × \(frame.image.height)\n".utf8))
             }

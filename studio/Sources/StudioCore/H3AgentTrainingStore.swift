@@ -34,7 +34,7 @@ public struct H3AgentTrainingStore {
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(sample.id).path)
   }
 
-  public func record(messages: [H3ImageAgentTurn], referenceCount: Int, result: H3ImageAgentResult) throws -> UUID {
+  public func record(messages: [H3ImageAgentTurn], referenceCount: Int, result: H3ImageAgentResult, referencePixelsAvailable: Bool = false) throws -> UUID {
     guard (0...4).contains(referenceCount), messages.last?.role == "user" else {
       throw StudioError.invalid("A training example needs the original user turn.")
     }
@@ -43,7 +43,7 @@ public struct H3AgentTrainingStore {
       return .init(role: role, content: turn.content)
     }
     let id = UUID()
-    try save(.init(id: id, created: Date(), system: H3DirectorPrompt.system(referenceCount: referenceCount, userRequest: turns.last?.content ?? ""),
+    try save(.init(id: id, created: Date(), system: H3DirectorPrompt.system(referenceCount: referenceCount, userRequest: turns.last?.content ?? "", referencePixelsAvailable: referencePixelsAvailable),
       history: H3DirectorPrompt.history(turns), prediction: .init(action: result.prompt == nil ? .reply : .render,
         message: result.message, prompt: result.prompt), reviewed: nil))
     return id

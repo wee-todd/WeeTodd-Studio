@@ -8,7 +8,7 @@ struct ImageStudioPreferences: View {
   @Environment(\.dismiss) private var dismiss
   @State private var confirmClear = false
   @State private var exporting = false
-  @AppStorage(GeneratedStillFormat.preference) private var masterFormat = GeneratedStillFormat.quality100.rawValue
+  @State private var generationDefaults = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
@@ -30,9 +30,18 @@ struct ImageStudioPreferences: View {
         }
       }
       Divider()
-      Picker("New image masters", selection: $masterFormat) {
-        ForEach(GeneratedStillFormat.allCases, id: \.rawValue) { format in Text(format.label).tag(format.rawValue) }
-      }.help("Choose the single full-resolution image retained for each new take.")
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text("Generation defaults").font(.headline)
+          Spacer()
+          Button("Edit…") { generationDefaults = true }.help("Edit global canvas, seed and master format")
+        }
+        Text("\(store.globalCanvas.label) · \(store.globalSeed.isEmpty ? "Random seed" : "Seed " + store.globalSeed) · \(store.globalMasterFormat.label)")
+          .font(.callout).foregroundStyle(.secondary)
+        Picker("Reference embeddings", selection: Binding(get: { store.embeddingPolicy }, set: store.setEmbeddingPolicy)) {
+          ForEach(ReferenceEmbeddingPolicy.allCases, id: \.self) { policy in Text(policy.label).tag(policy) }
+        }
+      }
       Divider()
       VStack(alignment: .leading, spacing: 9) {
         Label("Training examples", systemImage: "checkmark.bubble").font(.headline)
@@ -48,6 +57,7 @@ struct ImageStudioPreferences: View {
     }.padding(24).frame(width: 500)
     .disabled(exporting).interactiveDismissDisabled(exporting)
     .onAppear { store.checkModels() }
+    .sheet(isPresented: $generationDefaults) { GenerationDefaultsEditor(store: store) }
     .alert("Clear all local training examples?", isPresented: $confirmClear) {
       Button("Cancel", role: .cancel) {}
       Button("Clear examples", role: .destructive) { store.clearTraining() }
@@ -60,6 +70,38 @@ struct ImageStudioPreferences: View {
     guard panel.runModal() == .OK, let destination = panel.url else { return }
     exporting = true
     Task { await store.exportReviewed(to: destination); exporting = false; dismiss() }
+  }
+}
+
+private struct GenerationDefaultsEditor: View {
+  let store: ImageStudioStore
+  @Environment(\.dismiss) private var dismiss
+  @State private var canvas: ImageCanvas
+  @State private var seed: String
+  @State private var format: GeneratedStillFormat
+
+  init(store: ImageStudioStore) {
+    self.store = store
+    _canvas = State(initialValue: store.globalCanvas)
+    _seed = State(initialValue: store.globalSeed)
+    _format = State(initialValue: store.globalMasterFormat)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Global generation settings").font(.title2.weight(.semibold))
+      ImageCanvasControls(canvas: canvas, select: { canvas = $0 })
+      TextField("Seed (blank for random)", text: $seed)
+      Picker("Image master", selection: $format) {
+        ForEach(GeneratedStillFormat.allCases, id: \.self) { Text($0.label).tag($0) }
+      }
+      HStack { Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Save defaults") { store.setDefaults(canvas: canvas, seed: seed, format: format); dismiss() }
+          .keyboardShortcut(.defaultAction)
+          .disabled(!seed.isEmpty && UInt32(seed.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+      }
+    }.padding(22).frame(width: 390)
   }
 }
 

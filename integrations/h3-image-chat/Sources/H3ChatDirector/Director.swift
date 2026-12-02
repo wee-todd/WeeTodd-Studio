@@ -10,6 +10,8 @@ package struct ChatRequest: Decodable {
     let donorDirectory: String
     let messages: [H3DirectorTurn]
     let referenceCount: Int
+    var referencePaths: [String]? = nil
+    package var referenceURLs: [URL] { (referencePaths ?? []).map { URL(fileURLWithPath: $0) } }
 
     package static func read(from url: URL) throws -> Self {
         let file = try FileHandle(forReadingFrom: url)
@@ -28,6 +30,13 @@ package struct ChatRequest: Decodable {
         }
         guard (0...16).contains(referenceCount) else {
             throw ChatError("H3 Image accepts up to 16 ordered reference pictures.")
+        }
+        if let paths = referencePaths {
+            guard paths.count == referenceCount, paths.count <= 4,
+                  paths.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\u{0}") }),
+                  Set(referenceURLs.map { $0.standardizedFileURL.resolvingSymlinksInPath() }).count == paths.count else {
+                throw ChatError("Supply the matching list of up to four distinct, ordered local pictures.")
+            }
         }
         guard messages.last?.role == .user,
               messages.allSatisfy({ !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
@@ -51,7 +60,7 @@ package struct DirectorResponse: Decodable {
     /// When the user unambiguously names one surviving element from each source,
     /// number those elements in Swift so the small donor cannot misbind a Subject.
     private static func bindSourceSubjects(_ caption: String, brief: String, referenceCount: Int) -> String {
-        guard referenceCount > 1,
+        guard referenceCount > 1, !caption.contains(/<Subject \d+>/),
               H3DirectorPrompt.captionDetail(brief: brief, proposal: caption, referenceCount: referenceCount) == .scene
         else { return caption }
         let sourceRole = /(?i)\b(?:the|a|an)\s+((?:(?!(?:from|of|to|on|in|at|with|and|or|the|a|an)\b)[\p{L}\d’'-]+\s+){0,5}[\p{L}\d’'-]+)\s+from\s+<Picture (\d+)>/
@@ -81,9 +90,10 @@ package struct DirectorResponse: Decodable {
         return definitions.joined(separator: " ") + " " + target
     }
 
-    static func caption(_ raw: String, request: ChatRequest) throws -> Self {
+    static func caption(_ raw: String, request: ChatRequest, referencePixelsAvailable: Bool = false) throws -> Self {
         var caption = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let latest = request.messages.last?.content ?? ""
+        if H3DirectorPrompt.replyIntent(latest) == .answer { throw ChatError("Answer the user's question in a reply.") }
         let invalidStart = /(?i)^(?:[{`#]|(?:here(?: is|'s)|certainly|sure[,!]|(?:image )?(?:prompt|caption)\s*:))/
         guard caption.count >= 40, caption != latest.trimmingCharacters(in: .whitespacesAndNewlines),
               !caption.contains(invalidStart) else {
@@ -115,31 +125,24 @@ package struct DirectorResponse: Decodable {
             }
         }
         caption = bindSourceSubjects(caption, brief: latest, referenceCount: request.referenceCount)
-        // Recovery must preserve supplied literal copy even when the caption omits quotation marks.
-        if latest.contains(/(?i)\b(?:reads?|says?|spells?|text|lettering|caption|sign|title)\b/) {
-            for match in latest.matches(of: /"([^"\n]+)"|“([^”\n]+)”/) {
-                if let literal = match.output.1 ?? match.output.2, !caption.contains(literal) {
-                    throw ChatError("The expanded caption changed the requested visible text.")
-                }
-            }
-        }
         let wire = try H3DirectorPrompt.target(action: .render, message: "I’ve prepared an expanded H3 image prompt.", prompt: caption)
-        return try parse(wire, referenceCount: request.referenceCount, userRequest: latest, history: H3DirectorPrompt.history(request.messages))
+        return try parse(wire, referenceCount: request.referenceCount, userRequest: latest, history: H3DirectorPrompt.history(request.messages), referencePixelsAvailable: referencePixelsAvailable)
     }
 
     /// If both model attempts chose render but failed to finish a valid proposal, an original
     /// single-turn brief can stand on its own. Later turns need a successfully rebuilt scene.
-    static func groundedRender(_ request: ChatRequest, declaredActions: [Bool]) throws -> Self? {
+    static func groundedRender(_ request: ChatRequest, declaredActions: [Bool], referencePixelsAvailable: Bool = false) throws -> Self? {
         guard declaredActions == [true, true], request.messages.count == 1,
-              let brief = request.messages.first, brief.role == .user, brief.content.count >= 64 else { return nil }
+              let brief = request.messages.first, brief.role == .user, brief.content.count >= 64,
+              H3DirectorPrompt.replyIntent(brief.content) == nil else { return nil }
         // A one-message request can still refer to absent conversation history.
         let earlierWork = /(?i)\b(?:previous|earlier|as before|same as|last (?:one|image|version)|try again|do it again|make it|change it)\b/
         guard !brief.content.contains(earlierWork) else { return nil }
         let wire = try H3DirectorPrompt.target(action: .render, message: "Prompt expansion failed. I’m using your original wording for this image.", prompt: brief.content)
-        return try parse(wire, referenceCount: request.referenceCount, userRequest: brief.content, history: [brief])
+        return try parse(wire, referenceCount: request.referenceCount, userRequest: brief.content, history: [brief], referencePixelsAvailable: referencePixelsAvailable)
     }
 
-    static func parse(_ raw: String, referenceCount: Int, userRequest: String = "", history: [H3DirectorTurn] = []) throws -> Self {
+    static func parse(_ raw: String, referenceCount: Int, userRequest: String = "", history: [H3DirectorTurn] = [], referencePixelsAvailable: Bool = false) throws -> Self {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let firstLine = text.firstIndex(of: "\n"),
            ["```", "```json"].contains(text[..<firstLine].lowercased()), text.hasSuffix("```") {
@@ -159,6 +162,10 @@ package struct DirectorResponse: Decodable {
                 throw ChatError("The reply introduced an answer and stopped. Deliver the requested text, choose render for an image correction, or ask a specific clarification.")
             }
             return Self(action: .reply, message: message, prompt: nil)
+        }
+        let intent = H3DirectorPrompt.replyIntent(userRequest)
+        guard intent != .answer else {
+            throw ChatError("This turn asks for an answer. Use reply and give the requested explanation or visual observation.")
         }
         let prompt: String
         if let proposed = result.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !proposed.isEmpty {
@@ -192,9 +199,20 @@ package struct DirectorResponse: Decodable {
         func cameraValues(_ text: String) -> Set<String> {
             Set(text.matches(of: cameraValue).map { $0.output.lowercased().filter { !$0.isWhitespace } })
         }
-        if !userRequest.contains(/(?i)\b(?:instead|rather than|replace|avoid|either|or|not|from \d+\s*mm)\b/),
+        let alternateSetting = /(?i)\b(?:instead of|rather than|replace|avoid|either|or|not|from)\s+(?:(?:the|an?)\s+)?(?:\d+(?:\.\d+)?\s*mm|f\s*\/\s*\d|ISO\s*\d)/
+        if !userRequest.contains(alternateSetting),
            !cameraValues(userRequest).isSubset(of: cameraValues(prompt)) {
             throw ChatError("The image prompt omitted or changed a supplied camera setting.")
+        }
+        // Verify explicit target lettering on the structured response and on every caption-development pass.
+        // Text mentioned as a source to replace/translate does not itself have to appear in the finished image.
+        let copy = /(?i)\b(?:reads?|says?|spells?|reading|saying|spelling|(?:new |final )?(?:title|headline|label|caption|text|lettering)(?:\s+(?:is|of))?)\s*(?:exactly\s*)?[:=]?\s*(?:"([^"]+)"|“([^”]+)”|'([^'\n]+)')/
+        for match in userRequest.matches(of: copy) {
+            let following = userRequest[match.range.upperBound...]
+            if following.prefixMatch(of: /(?i)^\s+(?:to|with)\s+["“']/) != nil { continue }
+            if let literal = match.output.1 ?? match.output.2 ?? match.output.3, !prompt.contains(literal) {
+                throw ChatError("Keep the requested visible wording exactly as supplied, including spacing, language and punctuation.")
+            }
         }
         let userTurns = history.filter { $0.role == .user }.map(\.content) + [userRequest]
         // An explicitly enumerated ink set binds this request. Reject added common
@@ -206,7 +224,7 @@ package struct DirectorResponse: Decodable {
             let extra = prompt.matches(of: colorWords).contains { !allowed.contains($0.output.lowercased()) }
             guard !extra else { throw ChatError("The image prompt added a color outside the requested ink set.") }
         }
-        if referenceCount > 0, userRequest.contains(/(?i)\b(?:existing|original|source)\s+(?:lettering|text|wording|inscription)s?\b/) {
+        if !referencePixelsAvailable, referenceCount > 0, userRequest.contains(/(?i)\b(?:existing|original|source)\s+(?:lettering|text|wording|inscription)s?\b/) {
             let supplied = userTurns.joined(separator: "\n")
             let quoted = /"([^"\n]+)"|“([^”\n]+)”|(?:^|\s)'([^'\n]+)'(?![\p{L}\d])/
             for match in prompt.matches(of: quoted) {
@@ -216,6 +234,7 @@ package struct DirectorResponse: Decodable {
                 }
             }
         }
+        if intent == .draftPrompt { return Self(action: .reply, message: prompt, prompt: nil) }
         let summary = (message == prompt || result.prompt == nil) ? H3DirectorPrompt.preparedMessage : message
         return Self(action: .render, message: summary, prompt: prompt)
     }

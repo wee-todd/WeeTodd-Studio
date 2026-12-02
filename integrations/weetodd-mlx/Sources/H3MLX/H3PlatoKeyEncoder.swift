@@ -46,6 +46,13 @@ public enum H3PlatoKeyEncoder {
     return Inputs(model: weights, key: map, sink: sinkFile)
   }
 
+  /// Return the verified descriptors used by the image tower, including when a preparation
+  /// worker runs without tokenizers or language/sampler components.
+  static func referenceWeights(donor: URL, key: URL) throws -> (SafeTensorFile, SafeTensorFile) {
+    let files = try inputs(donor: donor, key: key, sink: nil, variant: .textVisionLoRA)
+    return (files.model, files.key)
+  }
+
   private static func checkedData(_ url: URL, bytes: Int, digest: String) throws -> Data {
     let resolved = url.resolvingSymlinksInPath()
     let info = try resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])

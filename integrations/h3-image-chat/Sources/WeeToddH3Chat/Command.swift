@@ -13,9 +13,9 @@ enum Command {
             }
             let request = try ChatRequest.read(from: URL(fileURLWithPath: CommandLine.arguments[2]))
             if benchmark {
-                _ = try await LocalDirector.direct(request, event: benchmarkEvent, retentionProbe: hold)
+                _ = try await LocalDirector.direct(request, referenceURLs: request.referenceURLs, event: benchmarkEvent, retentionProbe: hold)
             } else {
-                try emit(await LocalDirector.direct(request))
+                try emit(await LocalDirector.direct(request, referenceURLs: request.referenceURLs))
             }
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))

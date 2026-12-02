@@ -1,8 +1,8 @@
 # WeeTodd Studio implementation status
 
-## December 1 standalone H3 Image Studio
+## December 2 standalone H3 Image Studio
 
-The dedicated image assistant uses one installed 4-bit Qwen3.5-4B donor for conversational planning and learned H3 reference encoding. Swift workers stage the calibrated Unsloth transformer and Ostris image VAE. Projects group independent chats with their own drafts, image takes and reference roles. The canvas pairs aspect ratio and megapixels with a choice of native H3 or learned RelayVSR finishing. The preview pane updates after each H3 sampling step and shows the native image while RelayVSR runs. Action-training export remains opt-in. [Image Studio](studio/H3-Image-Studio.md)
+The dedicated image assistant uses one installed 4-bit Qwen3.5-4B donor for text chat, visual questions about attached pictures, and learned H3 reference encoding. Swift workers stage the calibrated Unsloth transformer and Ostris image VAE. Projects group independent chats with their own drafts, image takes and reference roles. The canvas pairs aspect ratio and megapixels with a choice of native H3 or learned RelayVSR finishing. Generation cards in chat show each H3 sampling step, offer a larger image viewer and support editable reruns. The project library indexes references, generations and saved prompts across chats. Project-local H3 Plato vision embeddings can be prepared on upload or during encoding and reused across prompts. Action-training export remains opt-in. [Image Studio](studio/H3-Image-Studio.md)
 
 ## November 30 project media review
 

@@ -46,7 +46,7 @@ let package = Package(
     .target(name: "TensorIO"),
     .target(name: "InferenceMedia"),
     .testTarget(name: "InferenceMediaTests", dependencies: ["InferenceMedia"]),
-    .target(name: "InferenceContracts"),
+    .target(name: "InferenceContracts", dependencies: ["TensorIO"]),
     .testTarget(name: "InferenceContractsTests", dependencies: ["InferenceContracts"]),
     .target(name: "InferenceHost"),
     .target(name: "AdapterRuntime", dependencies: ["TensorIO"]),

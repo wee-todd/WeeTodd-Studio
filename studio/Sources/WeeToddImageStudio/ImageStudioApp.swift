@@ -29,6 +29,13 @@ import UniformTypeIdentifiers
           .keyboardShortcut("o")
         Button("Rename Project…") { renaming = store.project }.disabled(store.project == nil)
       }
+      CommandGroup(after: .help) {
+        Button("H3 Image Director Guide") {
+          if let url = Bundle.main.url(forResource: "H3-Image-Director-Guide", withExtension: "md") {
+            NSWorkspace.shared.open(url)
+          }
+        }
+      }
       CommandGroup(replacing: .appSettings) {
         Button("Image Studio Settings…") { preferences = true }.keyboardShortcut(",")
       }
@@ -42,7 +49,7 @@ enum ImagePanels {
     return panel.runModal() == .OK ? panel.url : nil
   }
   @MainActor static func images() -> [URL] {
-    let panel = NSOpenPanel(); panel.title = "Attach Reference Images"; panel.allowedContentTypes = [.image]
+    let panel = NSOpenPanel(); panel.title = "Add Project References"; panel.allowedContentTypes = [.image]
     panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
     return panel.runModal() == .OK ? panel.urls : []
   }
@@ -106,9 +113,9 @@ struct ImageStudioWorkspace: View {
         HSplitView {
           ImageConversation(store: store, project: project, folder: folder, feedback: { feedback = $0 })
             .id(project.selectedChatID)
-            .frame(minWidth: 315, idealWidth: 440, maxWidth: .infinity)
-          ImageTakePreview(store: store, project: project, folder: folder)
-            .frame(minWidth: 275, idealWidth: 460, maxWidth: .infinity)
+            .frame(minWidth: 345, idealWidth: 635, maxWidth: .infinity)
+          ImageProjectLibrary(store: store, project: project, folder: folder)
+            .frame(minWidth: 220, idealWidth: 285, maxWidth: 440)
         }
         .navigationTitle(project.title)
         .toolbar {
@@ -136,6 +143,20 @@ struct ImageStudioWorkspace: View {
     }
     .sheet(isPresented: $preferences) { ImageStudioPreferences(store: store) }
     .sheet(item: $feedback) { ImageFeedbackEditor(store: store, turn: $0) }
+    .sheet(item: $store.imageDetail) { item in
+      if let project = store.project, let folder = store.folder {
+        ImageStudioImageDetail(store: store, project: project, folder: folder, url: item.url, turn: item.turn)
+      }
+    }
+    .alert("Prepare reference embeddings now?", isPresented: Binding(
+      get: { store.embeddingQuestion != nil }, set: { _ in }), presenting: store.embeddingQuestion) { item in
+      Button("Prepare now") { store.answerEmbeddingQuestion(item, prepare: true) }
+      Button("When generating", role: .cancel) { store.answerEmbeddingQuestion(item, prepare: false) }
+    } message: { item in
+      Text(item.references.count == 1
+        ? "Save the visual embedding for \(item.references[0].name) in this project to reuse it in future images."
+        : "Save visual embeddings for these \(item.references.count) uploaded references to reuse them in future images.")
+    }
     .alert("Image Studio", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
       Button("OK") { store.notice = nil }
     } message: { Text(store.notice ?? "") }

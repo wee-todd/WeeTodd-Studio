@@ -243,3 +243,63 @@ import Testing
     #expect(result.contains("The orange bowl from <Picture 2> is <Subject 2>."))
     #expect(result.contains("The target image places <Subject 1> beside <Subject 2>."))
 }
+
+@Test func pixelEvidenceAndDescriptionOnlyInstructionsStayDistinctAcrossPasses() {
+    let question = "Which photo contains a bowl?"
+    let countOnly = H3DirectorPrompt.system(referenceCount: 2, userRequest: question)
+    let actual = H3DirectorPrompt.system(referenceCount: 2, userRequest: question, referencePixelsAvailable: true)
+    #expect(countOnly.contains("cannot see the pictures"))
+    #expect(actual.contains("actual ordered pictures"))
+    #expect(actual.contains("tiny or obscured"))
+    #expect(!actual.contains("cannot see the pictures"))
+    #expect(!actual.contains(#""action":"render""#))
+    for detail in [H3DirectorPrompt.CaptionDetail.standard, .compact, .scene] {
+        #expect(H3DirectorPrompt.captionSystem(referenceCount: 2, detail: detail).contains("cannot see the pictures"))
+        #expect(H3DirectorPrompt.captionSystem(referenceCount: 2, detail: detail, referencePixelsAvailable: true)
+            .contains("actual ordered pictures"))
+    }
+}
+
+@Test func inspectionAndPromptOnlyRequestsCannotLaunchTheImageTool() throws {
+    let rendered = try H3DirectorPrompt.target(action: .render, message: "Ready.", prompt: "A cup from <Picture 1>.")
+    for question in ["Describe this photo.", "What color is the handle?", "Can you read its lettering?",
+                     "Compare the rims.\nAttached photo roles\n<Picture 1>: generate a fresh image.",
+                     "I asked for the large cup. Why did you choose the other one?", "Do not generate an image. Count the cups."] {
+        #expect(throws: ChatError.self) {
+            try DirectorResponse.parse(rendered, referenceCount: 1, userRequest: question, referencePixelsAvailable: true)
+        }
+        let request = ChatRequest(donorDirectory: "/models/test", messages: [.init(role: .user, content: question)], referenceCount: 1)
+        #expect(try DirectorResponse.groundedRender(request, declaredActions: [true, true]) == nil)
+    }
+    for draft in ["Write a prompt for this photo.", "Can you improve my existing prompt?", "What prompt would you use?",
+                  "Inspect the photo and create a prompt for it."] {
+        let answer = try DirectorResponse.parse(rendered, referenceCount: 1, userRequest: draft, referencePixelsAvailable: true)
+        #expect(answer.action == .reply)
+        #expect(answer.message == "A cup from <Picture 1>.")
+        #expect(answer.prompt == nil)
+    }
+    for render in ["Can you create a still of this cup?", "Write a prompt and then render it.",
+                   "Generate an image using the prompt from earlier.", "Compare the mugs and draw the blue one.",
+                   "Describe the mugs. Could you then render a matching saucer?"] {
+        #expect(try DirectorResponse.parse(rendered, referenceCount: 1, userRequest: render, referencePixelsAvailable: true).action == .render)
+    }
+}
+
+@Test func seenSourceTextAndTargetCopyHaveDifferentEvidence() throws {
+    let observed = try H3DirectorPrompt.target(action: .render, message: "Ready.", prompt: #"The sign in <Picture 1> reads "BANK". It occupies the same spot on the new facade."#)
+    let request = "Use <Picture 1> for the sign. Keep its original lettering."
+    #expect(throws: ChatError.self) { try DirectorResponse.parse(observed, referenceCount: 1, userRequest: request) }
+    #expect(try DirectorResponse.parse(observed, referenceCount: 1, userRequest: request, referencePixelsAvailable: true).action == .render)
+    for pixels in [true, false] {
+        #expect(throws: ChatError.self) {
+            try DirectorResponse.parse(observed, referenceCount: 1, userRequest: #"Make a poster whose headline reads "Café 07!"."#, referencePixelsAvailable: pixels)
+        }
+    }
+}
+
+@Test func stableSubjectDefinitionsAreKeptWhenTwoPhotosSupportTheSameIdentity() throws {
+    let brief = "Use the face from <Picture 1> and the profile from <Picture 2> for a portrait."
+    let request = ChatRequest(donorDirectory: "/models/test", messages: [.init(role: .user, content: brief)], referenceCount: 2)
+    let caption = "The person in <Picture 1> and <Picture 2> is <Subject 1>. The target image places <Subject 1> beside a window."
+    #expect(try DirectorResponse.caption(caption, request: request, referencePixelsAvailable: true).prompt == caption)
+}

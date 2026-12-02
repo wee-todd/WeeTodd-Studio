@@ -9,6 +9,7 @@ public enum H3PlatoImageEncoder {
     public let source: String
     public let mergedRows: Int
     public let visualLoRAPairsApplied: Int
+    public let reusedEmbedding: Bool
   }
 
   public struct Receipt: Codable {
@@ -38,7 +39,64 @@ public enum H3PlatoImageEncoder {
     return try (H3NativeImageRequest.compile(base, forEncoding: true), selection)
   }
 
-  public static func encode(requestData: Data, output: URL,
+  private struct PictureFeatures {
+    let hidden: MLXArray
+    let grid: H3QwenRequest.Grid
+    let receipt: Reference
+  }
+
+  private static func pictureFeatures(source: URL, digest: String, model: SafeTensorFile, key: SafeTensorFile,
+    cacheDirectory: URL?) throws -> PictureFeatures {
+    typealias Artifact = H3PlatoReferenceArtifact
+    if let cacheDirectory {
+      let cached = try Artifact.url(in: cacheDirectory, source: digest)
+      if let entry = try? Artifact.read(cached, source: digest) {
+        guard try Artifact.sourceDigest(source) == digest else { throw H3CheckpointError.invalid("Selected reference changed.") }
+        let hidden = entry.bytes.withUnsafeBytes {
+          MLXArray($0, [entry.rows, Artifact.featureWidth], type: UInt16.self).view(dtype: .bfloat16)
+        }
+        return PictureFeatures(hidden: hidden, grid: .init(temporal: 1, height: entry.height, width: entry.width),
+          receipt: .init(source: digest, mergedRows: entry.rows, visualLoRAPairsApplied: Artifact.visualLoRAPairs, reusedEmbedding: true))
+      }
+    }
+    let loaded = try H3StillReferenceMedia.load(path: source.path, maximumPixels: Artifact.maximumPixels, nativeImage: true)
+    guard loaded.sourceSHA256 == digest else { throw H3CheckpointError.invalid("Selected reference changed.") }
+    let image = loaded.reference
+    let result = try H3PlatoVision4B.encodeWithAudit(reference: image, donor: model, key: key, useLoRA: true)
+    let grid = H3QwenRequest.Grid(temporal: 1, height: image.height / 16, width: image.width / 16)
+    let rows = (grid.height / 2) * (grid.width / 2)
+    guard result.hidden.shape == [rows, Artifact.featureWidth], result.hidden.dtype == .bfloat16,
+      result.appliedPairs == Artifact.visualLoRAPairs, all(isFinite(result.hidden)).item(Bool.self) else {
+      throw H3CheckpointError.invalid("The learned vision encoder returned invalid reference features.")
+    }
+    if let cacheDirectory {
+      try Artifact.store(result.hidden.asData(access: .copy).data, height: grid.height, width: grid.width,
+        source: digest, directory: cacheDirectory)
+    }
+    return .init(hidden: result.hidden, grid: grid,
+      receipt: .init(source: digest, mergedRows: rows, visualLoRAPairsApplied: result.appliedPairs, reusedEmbedding: false))
+  }
+
+  public static func prepareReference(requestData: Data, cacheDirectory: URL) throws -> Reference {
+    guard requestData.count <= 1024 * 1024,
+      let fields = try JSONSerialization.jsonObject(with: requestData) as? [String: Any],
+      Set(fields.keys) == ["selection", "referencePath", "sourceSHA256"],
+      let selectionValue = fields["selection"], let path = fields["referencePath"] as? String,
+      path.hasPrefix("/"), !path.utf8.contains(0), let digest = fields["sourceSHA256"] as? String else {
+      throw H3CheckpointError.invalid("Choose a local photo, source digest and 4B vision key.")
+    }
+    let selection = try H3PlatoKeySelection(recipe: selectionValue)
+    guard selection.variant == .textVisionLoRA else {
+      throw H3CheckpointError.invalid("Reference preparation requires the trained 4B vision key.")
+    }
+    let (model, key) = try H3PlatoKeyEncoder.referenceWeights(donor: selection.donorDirectory, key: selection.keyURL)
+    let result = try pictureFeatures(source: URL(fileURLWithPath: path), digest: digest, model: model, key: key, cacheDirectory: cacheDirectory)
+    try model.checkUnchanged(at: selection.donorDirectory.appendingPathComponent("model.safetensors"))
+    try key.checkUnchanged(at: selection.keyURL)
+    return result.receipt
+  }
+
+  public static func encode(requestData: Data, output: URL, cacheDirectory: URL? = nil,
     progress: (String) -> Void = { _ in }) throws -> Receipt {
     let (job, selection) = try request(requestData)
     try H3ImageMemoryPlan.checkDevice(rows: job.geometry.videoRows, geometry: job.geometry)
@@ -51,7 +109,7 @@ public enum H3PlatoImageEncoder {
       sink: selection.sinkURL, targetTokenizer: selection.targetTokenizerURL, variant: selection.variant)
     _ = try H3PlatoKeyEncoder.checkedTarget(job.tokenizer)
     let modelURL = selection.donorDirectory.appendingPathComponent("model.safetensors")
-    let model = try SafeTensorFile(url: modelURL), key = try SafeTensorFile(url: selection.keyURL)
+    let (model, key) = try H3PlatoKeyEncoder.referenceWeights(donor: selection.donorDirectory, key: selection.keyURL)
     var grids: [H3QwenRequest.Grid] = []
     var features: [MLXArray] = []
     var references: [Reference] = []
@@ -61,18 +119,12 @@ public enum H3PlatoImageEncoder {
     for (index, picture) in job.pictures.enumerated() {
       progress("Encoding reference \(index + 1) of \(job.pictures.count)")
       try autoreleasepool {
-        let loaded = try H3StillReferenceMedia.load(path: picture.path, maximumPixels: 1_048_576, nativeImage: true)
-        guard loaded.sourceSHA256 == picture.sha256 else { throw H3CheckpointError.invalid("Selected reference changed.") }
-        let image = loaded.reference
-        let result = try H3PlatoVision4B.encodeWithAudit(reference: image, donor: model, key: key, useLoRA: true)
-        let rows = (image.height / 32) * (image.width / 32)
-        guard result.hidden.shape == [rows, 2560], result.appliedPairs == 98,
-          all(isFinite(result.hidden)).item(Bool.self) else {
-          throw H3CheckpointError.invalid("The learned vision encoder returned invalid reference features.")
-        }
-        grids.append(.init(temporal: 1, height: image.height / 16, width: image.width / 16))
+        let result = try pictureFeatures(source: URL(fileURLWithPath: picture.path), digest: picture.sha256,
+          model: model, key: key, cacheDirectory: cacheDirectory)
+        grids.append(result.grid)
         features.append(result.hidden)
-        references.append(.init(source: picture.sha256, mergedRows: rows, visualLoRAPairsApplied: result.appliedPairs))
+        references.append(result.receipt)
+        if result.receipt.reusedEmbedding { progress("Reused prepared reference " + String(index + 1)) }
       }
     }
     let tokens = try autoreleasepool { try H3PlatoImageTokens(prompt: job.prompt, grids: grids, targetURL: job.tokenizer, donorURL: tokenizer) }

@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import libwebp
 
-public enum GeneratedStillFormat: String, CaseIterable {
+public enum GeneratedStillFormat: String, CaseIterable, Codable, Sendable {
   case quality100, lossless, png
 
   public static let preference = "weetodd.generatedStillFormat"

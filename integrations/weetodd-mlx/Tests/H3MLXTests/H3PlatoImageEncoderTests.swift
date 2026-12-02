@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import InferenceContracts
 import MLX
+import TensorIO
 import XCTest
 @testable import H3MLX
 
@@ -69,4 +70,65 @@ final class H3PlatoImageEncoderTests: XCTestCase {
     let swapped = H3QwenRequest(tokenIDs: tokens.tokenIDs.reversed(), tags: tokens.tags, visualRanges: tokens.visualRanges)
     XCTAssertThrowsError(try input.verify(prompt: "A picture.", digests: sources, tokens: swapped))
   }
+
+  func testInstalledVisionFeaturesRecoverAndMatchFreshLanguageConditioningInPictureOrder() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let donorPath = env["WEETODD_H3_PLATO_DONOR"], let assetsPath = env["WEETODD_H3_PLATO_TRAINED_ASSETS"],
+      let workerPath = env["WEETODD_H3_IMAGE_WORKER"] else {
+      throw XCTSkip("Set the 4B donor, trained assets and built H3 worker paths for reference parity.")
+    }
+    GPU.metallib = try NativeMLXMetalLibrary.resolve(executable: URL(fileURLWithPath: workerPath))
+    let lease = try NativeInferenceLease.acquire()
+    defer { lease.release() }
+    let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    let cache = temporary.appendingPathComponent("ReferenceEmbeddings")
+    let assets = URL(fileURLWithPath: assetsPath)
+    let key = H3PlatoKeySelection.Variant.textVisionLoRA
+    let target = assets.appendingPathComponent(H3PlatoKeySelection.targetTokenizerFilename)
+    let selection = H3PlatoKeySelection(donorDirectory: URL(fileURLWithPath: donorPath),
+      keyURL: assets.appendingPathComponent(key.filename), sinkURL: assets.appendingPathComponent(H3PlatoKeySelection.sinkFilename),
+      variant: key, targetTokenizerURL: target)
+    let pictures: [[String: Any]] = try [64, 96].map { width in
+      let file = temporary.appendingPathComponent("photo-\(width).png")
+      let pixels = Data(repeating: UInt8(width), count: width * 64 * 3)
+      try H3ImageOutput.png(rgb: pixels, width: width, height: 64).write(to: file)
+      return ["kind": "image", "role": "reference", "strength": 1, "id": UUID().uuidString,
+        "path": file.path, "sha256": try H3PlatoReferenceArtifact.sourceDigest(file)]
+    }
+    func encode(_ prompt: String, _ inputs: [[String: Any]], cached: Bool, expectedHits: [Bool]) throws -> [String: Data] {
+      var job = base(0)
+      job["prompt"] = prompt
+      var components = job["components"] as! [String: Any]
+      components["tokenizer"] = target.path
+      job["components"] = components
+      var conditioning = job["conditioning"] as! [String: Any]
+      conditioning["inputs"] = inputs
+      job["conditioning"] = conditioning
+      let request = try JSONSerialization.data(withJSONObject: ["base": job, "selection": selection.recipe])
+      let output = temporary.appendingPathComponent(UUID().uuidString + ".safetensors")
+      let receipt = try H3PlatoImageEncoder.encode(requestData: request, output: output, cacheDirectory: cached ? cache : nil)
+      XCTAssertEqual(receipt.references.map(\.source), inputs.compactMap { $0["sha256"] as? String })
+      XCTAssertEqual(receipt.references.map(\.reusedEmbedding), expectedHits)
+      let file = try SafeTensorFile(url: output)
+      var tensors: [String: Data] = [:]
+      for name in ["hidden", "ids", "tags"] { tensors[name] = try file.withTensorBytes(named: name) { Data($0) } }
+      return tensors
+    }
+
+    let prompt = "Combine Picture 1 and Picture 2."
+    let cold = try encode(prompt, pictures, cached: false, expectedHits: [false, false])
+    XCTAssertEqual(try encode(prompt, pictures, cached: true, expectedHits: [false, false]), cold)
+    XCTAssertEqual(try encode(prompt, pictures, cached: true, expectedHits: [true, true]), cold)
+    let reversed = Array(pictures.reversed())
+    let edited = "Use Picture 2 as the background."
+    let reversedCold = try encode(edited, reversed, cached: false, expectedHits: [false, false])
+    XCTAssertNotEqual(reversedCold["hidden"], cold["hidden"])
+    XCTAssertEqual(try encode(edited, reversed, cached: true, expectedHits: [true, true]), reversedCold)
+    let damaged = try H3PlatoReferenceArtifact.url(in: cache, source: pictures[0]["sha256"] as! String)
+    try Data([1]).write(to: damaged)
+    XCTAssertEqual(try encode(prompt, pictures, cached: true, expectedHits: [false, true]), cold)
+  }
+
 }
