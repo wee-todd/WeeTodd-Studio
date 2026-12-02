@@ -4,7 +4,7 @@ import InferenceContracts
 
 enum H3ImageWorker {
   static func execute(envelope: NativeVideoJobEnvelope, recipeData: Data, render: Bool,
-    emitProgress: ([String: Any]) -> Void) throws -> [String: Any] {
+    previewDirectory: URL? = nil, emitProgress: @escaping ([String: Any]) -> Void) throws -> [String: Any] {
     let started = Date()
     let twoStage = try H3TwoStageRecipe.prepare(data:recipeData)
     let prepared = try H3ImageRecipe.compile(data: twoStage?.ordinaryRecipe ?? recipeData) { path, digest, geometry in
@@ -116,6 +116,7 @@ enum H3ImageWorker {
       } else {
         switch stage {
         case "sampling": message = "Sampling H3 image · \(completed) of \(evaluations)"
+        case "preview_unavailable": message = "Draft preview unavailable · Continuing render"
         case "text": message = "Encoding the image prompt"
         case "transformer_prepare": message = "Preparing the H3 model"
         case "reference_video_encode": message = "Encoding reference images"
@@ -128,7 +129,17 @@ enum H3ImageWorker {
       emitProgress(event)
     }
     let sampled: H3SampledLatents
-    if let imageAdmission { sampled = try H3NativeImageRunner.sample(imageAdmission, progress: progress) }
+    if let imageAdmission {
+      let preview: ((Int, Int, Data) -> Void)? = previewDirectory.map { directory in
+        { step, total, png in
+          let file = directory.appendingPathComponent("draft-\(envelope.jobID.uuidString)-\(step).png")
+          if (try? png.write(to: file, options: .withoutOverwriting)) != nil {
+            emitProgress(["event": "preview", "step": step, "total": total, "jobID": envelope.jobID.uuidString])
+          }
+        }
+      }
+      sampled = try H3NativeImageRunner.sample(imageAdmission, onPreview: preview, progress: progress)
+    }
     else if let runner {
       sampled=try runner.sample(progress:progress) {stage,seconds in timings[stage]=seconds}
     } else if let text = prepared.text { sampled = try H3T2VARunner.sample(text, progress: progress) }

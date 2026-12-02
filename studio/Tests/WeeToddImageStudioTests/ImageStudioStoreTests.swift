@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import StudioCore
 import XCTest
 @testable import WeeToddImageStudio
@@ -23,10 +24,34 @@ final class ImageStudioStoreTests: XCTestCase {
     XCTAssertFalse(store.busy)
   }
 
+  @MainActor func testLiveDraftIsScopedToItsRunningChatAndClearsOnStop() async throws {
+    let bitmap = try XCTUnwrap(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, preview, _ in
+      preview?(.init(image: bitmap, stage: .sampling(step: 2, total: 6)))
+      preview?(.init(image: bitmap, stage: .sampling(step: 1, total: 6)))
+      try await Task.sleep(for: .seconds(15))
+      return .init(message: "finished", prompt: nil, imageURL: nil)
+    }
+    store.setModelRoot(directory)
+    let original = try XCTUnwrap(store.project?.selectedChatID)
+    let folder = try XCTUnwrap(store.folder)
+    store.editDraft { $0.text = "Draw a cup" }; store.send()
+    for _ in 0..<100 where store.livePreview == nil { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertEqual(store.livePreview?.stage, .sampling(step: 2, total: 6))
+    store.newChat(); XCTAssertNil(store.livePreview)
+    store.openChat(original); XCTAssertNotNil(store.livePreview)
+    store.create(title: "Another project"); XCTAssertNil(store.livePreview)
+    store.open(folder); XCTAssertNotNil(store.livePreview)
+    store.cancel(); try await finished(store)
+    XCTAssertNil(store.livePreview)
+    XCTAssertNil(store.project?.exchanges.last?.imagePath)
+  }
+
   @MainActor func testTurnCompletesInOriginalProjectAndReopensWithOriginalInputs() async throws {
     let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WHh0FkAAAAASUVORK5CYII="))
     let secondPNG = png + Data("second image".utf8)
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, refs, width, height, seed, _, output, _, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, refs, width, height, seed, _, output, _, _, _ in
       XCTAssertEqual(try refs.map { try Data(contentsOf: $0) }, [secondPNG, png])
       XCTAssertEqual(width, 576); XCTAssertEqual(height, 1024); XCTAssertEqual(seed, 15)
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -79,7 +104,7 @@ final class ImageStudioStoreTests: XCTestCase {
   }
 
   @MainActor func testChatsIsolateHistoryDraftsAndRunningTurnsAndRestoreTheirSelection() async throws {
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { messages, _, width, height, _, _, _, mode, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { messages, _, width, height, _, _, _, mode, _, _ in
       XCTAssertEqual(messages.count, 1)
       XCTAssertEqual(width, 768); XCTAssertEqual(height, 768)
       XCTAssertEqual(mode, .relayVSR)
@@ -143,7 +168,7 @@ final class ImageStudioStoreTests: XCTestCase {
   }
 
   @MainActor func testCancelRestoresExactDraftAndDoesNotPolluteHistory() async throws {
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _, _ in
       try await Task.sleep(nanoseconds: 3_000_000_000)
       return .init(message: "Unused", prompt: nil, imageURL: nil)
     }
@@ -159,7 +184,7 @@ final class ImageStudioStoreTests: XCTestCase {
   }
 
   @MainActor func testInterruptedTurnRecoversAndTrainingOptInIsProspective() async throws {
-    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _ in
+    let store = ImageStudioStore(dataDirectory: directory, defaults: defaults) { _, _, _, _, _, _, _, _, _, _ in
       .init(message: "A blue sky.", prompt: nil, imageURL: nil)
     }
     store.setModelRoot(directory)

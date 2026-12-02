@@ -158,6 +158,7 @@ public enum H3NativeImageRunner {
   }
 
   public static func sample(_ admission: Admission,
+    onPreview: ((Int, Int, Data) -> Void)? = nil,
     progress: (String,Int,Int) -> Void = { _,_,_ in }) throws -> H3SampledLatents {
     let request = admission.request
     try H3ImageMemoryPlan.checkDevice(rows: admission.packedRows, geometry: request.geometry)
@@ -178,6 +179,19 @@ public enum H3NativeImageRunner {
     }
     if !encoded.isEmpty { progress("reference_video_weights_released",1,1) }
     let geometry = request.geometry
+    var preview: H3ImageDraftPreview?
+    if onPreview != nil {
+      do { preview = try H3ImageDraftPreview(checkpoint: request.decoder) }
+      catch {
+        try Task.checkCancellation()
+        progress("preview_unavailable", 0, 1)
+      }
+    }
+    let publish: ((Int, Int, MLXArray) -> Void)? = preview.map { color in
+      { step, total, clean in
+        if let png = try? color.png(cleanRows: clean, geometry: geometry) { onPreview?(step, total, png) }
+      }
+    }
     let noise = MLXRandom.normal([1,24,1,geometry.height / 16,geometry.width / 16],
       key:MLXRandom.key(request.seed)).asType(.float32)
     let target = noise.reshaped([1,24,1,geometry.height / 32,2,geometry.width / 32,2])
@@ -200,7 +214,7 @@ public enum H3NativeImageRunner {
         timestepTable:admission.packing.table,blockCount:50,transformerWeightCacheGB:0,
         allowNativeImage:true) { progress("transformer_prepare",$0,$1) }
       defer { state.unload() }
-      rows = try H3ImageLCMSampler.run(initial:initial,conditionRows:0,seed:request.seed,predict:{ value,index in
+      rows = try H3ImageLCMSampler.run(initial:initial,conditionRows:0,seed:request.seed,onClean:publish,predict:{ value,index in
         try state.predict(videoLatents:value,audioLatents:audio,timestepIndices:admission.packing.indices[index]) {
             progress("sampling_block_\(index + 1)",$0,$1)
           }.video
@@ -211,7 +225,7 @@ public enum H3NativeImageRunner {
         timestepTable:admission.packing.table,blockCount:50,transformerWeightCacheGB:0,
         allowNativeImage:true) { progress("transformer_prepare",$0,$1) }
       defer { state.unload() }
-      rows = try H3ImageLCMSampler.run(initial:initial,conditionRows:admission.referenceRows,seed:request.seed,predict:{ value,index in
+      rows = try H3ImageLCMSampler.run(initial:initial,conditionRows:admission.referenceRows,seed:request.seed,onClean:publish,predict:{ value,index in
         try state.predict(videoLatents:value,audioLatents:audio,timestepIndices:admission.packing.indices[index]) {
             progress("sampling_block_\(index + 1)",$0,$1)
           }.video

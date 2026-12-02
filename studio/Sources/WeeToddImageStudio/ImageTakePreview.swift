@@ -58,14 +58,27 @@ struct ImageTakePreview: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         Text("Image preview").font(.headline); Spacer()
-        if !images.isEmpty {
+        if store.livePreview == nil, !images.isEmpty {
           Picker("Preview", selection: Binding(get: { selected?.id }, set: { store.previewID = $0 })) {
             ForEach(Array(images.enumerated()), id: \.element.id) { i, turn in Text("Image \(i + 1)").tag(Optional(turn.id)) }
           }.labelsHidden().fixedSize()
         }
       }.padding(16)
       Divider()
-      if let turn = selected, let path = turn.imagePath, let url = try? ImageProject.file(path, in: folder) {
+      if let live = store.livePreview {
+        Image(decorative: live.image, scale: 1)
+          .resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(18)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Color(nsColor: .underPageBackgroundColor))
+          .accessibilityLabel("Live image preview")
+        Divider()
+        Group {
+          switch live.stage {
+          case let .sampling(step, total): Text("Draft preview · Step \(step) of \(total)")
+          case .upscaling: Text("Native image · Upscaling with RelayVSR")
+          }
+        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(12)
+      } else if let turn = selected, let path = turn.imagePath, let url = try? ImageProject.file(path, in: folder) {
         ZStack {
           Color(nsColor: .underPageBackgroundColor)
           ProjectThumbnail(url: url, pixels: 1600).padding(18)

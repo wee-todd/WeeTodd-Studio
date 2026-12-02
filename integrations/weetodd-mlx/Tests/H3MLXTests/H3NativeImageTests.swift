@@ -90,6 +90,24 @@ final class H3NativeImageTests: XCTestCase {
     XCTAssertEqual(small.width,256)
   }
 
+  func testLiveEstimatesOnlyContainCleanTargetRowsAndPreserveTheSeededResult() throws {
+    let initial = MLXArray([Float(99), 2], [1, 2, 1])
+    func run(_ preview: ((Int, Int, MLXArray) -> Void)?) throws -> [Float] {
+      try H3ImageLCMSampler.run(initial: initial, conditionRows: 1, seed: 42, onClean: preview,
+        predict: { tensor, _ in MLXArray.ones(tensor.shape) }).asArray(Float.self)
+    }
+    var estimates: [Float] = []
+    let sampled = try run { step, total, image in
+      XCTAssertEqual([step, total], [estimates.count + 1, 6])
+      XCTAssertEqual(image.shape, [1, 1, 1])
+      estimates.append(image.item(Float.self))
+    }
+    XCTAssertEqual(estimates.count, 6)
+    XCTAssertEqual(estimates.first, 3)
+    XCTAssertEqual(estimates.last, sampled.last)
+    XCTAssertEqual(sampled, try run(nil))
+  }
+
   func testLCMHasSixCallsFiveNoiseDrawsAndImmutableReferenceRows() throws {
     let initial = MLXArray([Float(123),1], [1,2,1])
     var calls = 0

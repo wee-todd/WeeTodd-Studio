@@ -23,7 +23,7 @@ public enum H3ImageLCMSampler {
   }
 
   public static func step(sample: MLXArray, velocity: MLXArray, sigma: Float,
-    nextSigma: Float, noiseMultiplier: Float, noise: MLXArray?) throws -> MLXArray {
+    nextSigma: Float, noiseMultiplier: Float, noise: MLXArray?, onClean: ((MLXArray) -> Void)? = nil) throws -> MLXArray {
     guard sample.shape == velocity.shape, sample.dtype == .float32,
       velocity.dtype == .float32, sigma.isFinite, nextSigma.isFinite,
       sigma > nextSigma, nextSigma >= 0, sigma <= 1,
@@ -32,12 +32,14 @@ public enum H3ImageLCMSampler {
       throw H3CheckpointError.invalid("Invalid image LCM prediction, noise or sigma interval.")
     }
     let denoised = sample + sigma * velocity
+    onClean?(denoised)
     if nextSigma == 0 { return denoised }
     return (1 - nextSigma) * denoised + nextSigma * noiseMultiplier * noise!
   }
 
   public static func run(initial: MLXArray, conditionRows: Int, seed: UInt64,
     noise: (([Int], Int) throws -> MLXArray)? = nil,
+    onClean: ((Int, Int, MLXArray) -> Void)? = nil,
     predict: (MLXArray, Int) throws -> MLXArray,
     progress: (Int, Int) -> Void = { _,_ in }) throws -> MLXArray {
     guard initial.ndim == 3, initial.shape[0] == 1, initial.dtype == .float32,
@@ -67,7 +69,8 @@ public enum H3ImageLCMSampler {
       let next = try step(sample: current,
         velocity: velocity[0..<1,target,0..<columns].asType(.float32),
         sigma: sigmas[index],nextSigma: sigmas[index + 1],
-        noiseMultiplier: noiseMultiplier(at:index),noise:fresh)
+        noiseMultiplier: noiseMultiplier(at:index),noise:fresh,
+        onClean: onClean.map { callback in { callback(index + 1, 6, $0) } })
       sample = conditionRows > 0 ? concatenated([condition,next],axis:1) : next
       eval(sample)
       guard all(isFinite(sample)).item(Bool.self) else {

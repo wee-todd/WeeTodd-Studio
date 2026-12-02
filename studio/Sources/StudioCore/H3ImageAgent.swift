@@ -1,10 +1,31 @@
 import Foundation
 import H3ChatProtocol
+import ImageIO
 
 public struct H3ImageAgentTurn: Codable, Equatable, Sendable {
   public let role: String
   public let content: String
   public init(role: String, content: String) { self.role = role; self.content = content }
+}
+
+public struct H3ImageAgentPreview: Sendable {
+  public let image: CGImage
+  public enum Stage: Equatable, Sendable {
+    case sampling(step: Int, total: Int)
+    case upscaling
+  }
+  public let stage: Stage
+
+  public init(image: CGImage, stage: Stage) { self.image = image; self.stage = stage }
+
+  static func read(_ url: URL, stage: Stage, maxPixels: Int) -> Self? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true
+      ] as CFDictionary) else { return nil }
+    return Self(image: image, stage: stage)
+  }
 }
 
 public struct H3ImageAgentResult: Sendable {
@@ -60,6 +81,7 @@ public enum H3ImageAgent {
 
   public static func run(messages: [H3ImageAgentTurn], references: [URL], width: Int, height: Int,
     seed: UInt64, modelRoot: URL, outputDirectory: URL, mode: H3ImageResolutionMode,
+    onPreview: (@Sendable (H3ImageAgentPreview) -> Void)? = nil,
     onProgress: @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult {
     try await H3ImageAgentAdmission.shared.acquire()
     do {
@@ -69,7 +91,7 @@ public enum H3ImageAgent {
           try runTurn(messages: messages, references: references, width: width, height: height, seed: seed,
             models: .init(root: modelRoot), output: outputDirectory, mode: mode,
             helpers: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers"), cancellation: cancellation,
-            progress: onProgress)
+            preview: onPreview, progress: onProgress)
         }.value
       } onCancel: { cancellation.cancel() }
       await H3ImageAgentAdmission.shared.release()
@@ -83,7 +105,7 @@ public enum H3ImageAgent {
   static func runTurn(messages: [H3ImageAgentTurn], references: [URL], width: Int, height: Int, seed: UInt64,
     models: H3ImageAgentModelPaths, output: URL, mode: H3ImageResolutionMode = .native, helpers: URL,
     cancellation: NativeHeadlessCancellation,
-    progress: (String) -> Void) throws -> H3ImageAgentResult {
+    preview: (@Sendable (H3ImageAgentPreview) -> Void)? = nil, progress: (String) -> Void) throws -> H3ImageAgentResult {
     let native = try mode.nativeDimensions(width: width, height: height)
     guard messages.last?.role == "user", !messages.isEmpty,
       messages.allSatisfy({ ["assistant", "user"].contains($0.role) && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
@@ -104,14 +126,23 @@ public enum H3ImageAgent {
       try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]).write(to: file, options: .withoutOverwriting)
       return file
     }
+    let id = UUID()
     func execute(_ product: String, _ args: [String], _ stage: String) throws -> [String: Any] {
       let folder = helpers.appendingPathComponent(product == "WeeToddH3Chat" ? "Chat" : "H3")
       let log = scratch.appendingPathComponent(stage + ".log")
       var lastStep: String?
       let result = try ExternalEngineProcess.run(executable: folder.appendingPathComponent(product), arguments: args,
         directory: folder, log: log, cancellation: cancellation) { line in
-        if ["render", "upscale"].contains(stage), let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-          let message = event["message"] as? String, (stage == "upscale" || message.hasPrefix("Sampling H3 image")), message != lastStep {
+        guard ["render", "upscale"].contains(stage),
+          let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
+        if stage == "render", let preview, event["event"] as? String == "preview",
+          event["jobID"] as? String == id.uuidString, let step = event["step"] as? Int, (1...6).contains(step),
+          event["total"] as? Int == 6 {
+          let file = scratch.appendingPathComponent("draft-\(id.uuidString)-\(step).png")
+          if let frame = H3ImageAgentPreview.read(file, stage: .sampling(step: step, total: 6), maxPixels: 256) { preview(frame) }
+        } else if let message = event["message"] as? String,
+          (stage == "upscale" || message.hasPrefix("Sampling H3 image") || ["image_decode", "preview_unavailable"].contains(event["stage"] as? String ?? "")),
+          message != lastStep {
           lastStep = message; progress(message)
         }
       }
@@ -156,7 +187,6 @@ public enum H3ImageAgent {
     let calibrated = try H3ImageAgentCalibration.verify(models.denoiser, checkCancellation: cancellation.check)
     let take = try GeneratedStillTake(directory: output)
     // A successfully exported take is durable. An interrupted attempt may retain its recipe and worker output for diagnosis.
-    let id = UUID()
     let refs: [[String: Any]] = try references.map { file in
       try cancellation.check()
       return ["id": UUID().uuidString, "path": file.path, "sha256": try NativeHeadlessJob.fileHash(file),
@@ -194,7 +224,7 @@ public enum H3ImageAgent {
       throw StudioError.invalid("H3 could not preflight this image request.")
     }
     try calibrated.checkUnchanged(at: models.denoiser)
-    _ = try execute("WeeToddH3MLXWorker", ["render"] + args, "render")
+    _ = try execute("WeeToddH3MLXWorker", ["render"] + args + (preview == nil ? [] : ["--live-preview"]), "render")
     try calibrated.checkUnchanged(at: models.denoiser)
     try cancellation.check()
     let receiptData = try Data(contentsOf: take.worker.appendingPathComponent("receipt.json"))
@@ -218,6 +248,7 @@ public enum H3ImageAgent {
       // The native image and worker receipt stay addressable even if the learned finish is interrupted.
       generation["nativeImage"] = "worker/image.png"
       generation["nativeReceipt"] = "worker/receipt.json"
+      if let preview, let image = H3ImageAgentPreview.read(png, stage: .upscaling, maxPixels: 1024) { preview(image) }
       let inputDigest = try NativeHeadlessJob.fileHash(png)
       generation["nativeImageSHA256"] = inputDigest
       master = take.worker.appendingPathComponent("relay.png")

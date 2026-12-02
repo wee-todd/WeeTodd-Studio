@@ -10,7 +10,7 @@ struct RecentImageProject: Identifiable {
 
 @MainActor final class ImageStudioStore: ObservableObject {
   typealias Runner = ([H3ImageAgentTurn], [URL], Int, Int, UInt64, URL, URL, H3ImageResolutionMode,
-    @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult
+    (@Sendable (H3ImageAgentPreview) -> Void)?, @escaping @Sendable (String) -> Void) async throws -> H3ImageAgentResult
 
   @Published private(set) var project: ImageProject?
   @Published private(set) var folder: URL?
@@ -19,6 +19,12 @@ struct RecentImageProject: Identifiable {
   @Published private(set) var missingModels: [String] = []
   @Published private(set) var runningChatID: UUID?
   @Published private(set) var runningFolder: URL?
+  @Published private var renderedPreview: H3ImageAgentPreview?
+  var livePreview: H3ImageAgentPreview? {
+    guard runningFolder == folder, runningChatID == project?.selectedChatID,
+      let activeID, project?.exchanges.contains(where: { $0.id == activeID }) == true else { return nil }
+    return renderedPreview
+  }
   @Published private(set) var progress = ""
   @Published private(set) var importing = false
   @Published var notice: String?
@@ -231,12 +237,21 @@ struct RecentImageProject: Identifiable {
       let recordingTicket = recording ? recordingSession : nil
       let output = take.appendingPathComponent("Output", isDirectory: true)
       job = Task { [self] in
-        defer { activeID = nil; runningChatID = nil; runningFolder = nil; job = nil; progress = "" }
+        defer { renderedPreview = nil; activeID = nil; runningChatID = nil; runningFolder = nil; job = nil; progress = "" }
         var finished = exchange
         do {
           try Task.checkCancellation()
-          let result = try await run(messages, references, request.width, request.height, UInt64(request.seed), modelRoot, output, exchange.canvas.mode) { line in
-            Task { @MainActor in if self.activeID == exchange.id { self.progress = line } }
+          let result = try await run(messages, references, request.width, request.height, UInt64(request.seed), modelRoot, output, exchange.canvas.mode, { frame in
+            Task { @MainActor in
+              guard self.activeID == exchange.id, self.job?.isCancelled == false else { return }
+              if case let .sampling(step, _) = frame.stage, let previous = self.renderedPreview {
+                if previous.stage == .upscaling { return }
+                if case let .sampling(last, _) = previous.stage, step <= last { return }
+              }
+              self.renderedPreview = frame
+            }
+          }) { line in
+            Task { @MainActor in if self.activeID == exchange.id, self.job?.isCancelled == false { self.progress = line } }
           }
           if result.imageURL == nil { try Task.checkCancellation() }
           if let image = result.imageURL {
@@ -272,7 +287,7 @@ struct RecentImageProject: Identifiable {
     } catch { notice = error.localizedDescription }
   }
 
-  func cancel() { job?.cancel(); if busy { progress = "Stopping…" } }
+  func cancel() { job?.cancel(); if busy { renderedPreview = nil; progress = "Stopping…" } }
 
   func setRecording(_ enabled: Bool) {
     recording = enabled; recordingSession = UUID(); defaults.set(enabled, forKey: "recordAgentExamples")

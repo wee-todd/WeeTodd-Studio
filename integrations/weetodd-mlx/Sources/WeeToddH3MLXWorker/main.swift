@@ -252,7 +252,8 @@ import UniformTypeIdentifiers
       try importContext(arguments)
       return
     }
-    guard arguments.count == 5,
+    let livePreview = arguments.count == 6 && arguments.first == "render" && arguments.last == "--live-preview"
+    guard arguments.count == 5 || livePreview,
       ["preflight", "render"].contains(arguments[0]),
       arguments[1] == "--request", arguments[3] == "--output" else {
       throw invalid("Usage: WeeToddH3MLXWorker preflight|render --request ENVELOPE --output DIRECTORY")
@@ -268,6 +269,9 @@ import UniformTypeIdentifiers
     guard let untouchedRecipe = try JSONSerialization.jsonObject(with: recipeData) as? [String: Any] else {
       throw invalid("Invalid H3 recipe.")
     }
+    if livePreview, (untouchedRecipe["still_image"] as? [String: Any])?["mode"] as? String != "h3_image" {
+      throw invalid("Step previews require a native H3 image.")
+    }
     // Admit the original projected recipe before any specialized worker can rewrite its task.
     if untouchedRecipe["plato_text_encoder"] != nil {
       _ = try H3StudioRecipe.compile(data: recipeData)
@@ -279,7 +283,9 @@ import UniformTypeIdentifiers
     let omniRecipe = try H3OmniRecipe.prepare(data: recipeData)
     if let root = try JSONSerialization.jsonObject(with: recipeData) as? [String: Any], root["still_image"] != nil {
       let result = try H3ImageWorker.execute(envelope: envelope, recipeData: recipeData,
-        render: arguments[0] == "render", emitProgress: { try? emit($0) })
+        render: arguments[0] == "render",
+        previewDirectory: livePreview ? URL(fileURLWithPath: arguments[2]).deletingLastPathComponent() : nil,
+        emitProgress: { try? emit($0) })
       try emit(["status": "success", "result": result])
       return
     }
